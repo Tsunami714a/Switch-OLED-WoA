@@ -205,4 +205,3 @@ Switch-OLED-WoA/
 - [ ] 若 hub 仍不枚举：考虑 HPD 感知重发/在 DP 后重发，对齐 `SwBatConfigureSink`；
 - [ ] 直插 U盘 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定；
 - [ ] 风扇真实温度接入；
-- [ ] 发布到 GitHub（新建公开仓库 `Switch-OLED-WoA`，本地整理完成，待 push）。
