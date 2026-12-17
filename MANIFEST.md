@@ -8,7 +8,8 @@ Included:
 - `reports/` — 2026-12-17 docking, TDR, deployment and upstream-fix reports
 - `notes/` — dock USB/display findings and the Gemini review report, plus small helper scripts
 - `patches/` — current uncommitted diffs for the dock KMD and Windows-for-Switch drivers
-- `src/` — current dock KMD / switchbattery / swbatt source files (not a full upstream tree)
+- `src/` — driver sources: KMD `tegra-x1-wddm` (`core/`, `platform/`, `windows/`, `integration/`), `switchbattery`, `swbatt`, `swhid` (plus `windows-switch` base versions)
+- `LICENSES/`, `DRIVER_SOURCES.md` — license texts and per-driver provenance/attribution
 - `scripts/` — KMD build scripts and offline/pending deployment helpers
 
 Intentionally excluded (sensitive or large):

@@ -15,8 +15,9 @@
 
 ## 许可证
 
-- **Mesa 部分**（KMD 源码及 diff 的基础）按 Mesa 的 MIT 许可证；具体以 `mesa-switch-woa` 上游仓库的 LICENSE 为准。
-- **`winx` / `windows-switch` / `Windows-for-Switch-Drivers`** 相关代码与补丁分别沿用其上游许可证；使用/再分发前请查阅对应仓库的 LICENSE。
+- **Mesa 部分**（KMD 源码及 diff 的基础）按 Mesa 的 MIT 许可证；`tegra-x1-wddm/LICENSE.md` 同时说明驱动 core/WDDM 按每文件 SPDX，T214 power 与 KMDF probe 为 GPL-2.0-only，KMDF shim/SwitchFan 为 GPL-2.0。
+- **`winx`**（`switchbattery`/`bm92_dock.h` 基础）与 **`windows-switch`**（`swbatt`/`swhid` 基础）为 **GPL-2.0**；`bm92_dock.h` 为 **GPL-2.0-or-later**（源自 CTCaer `bm92txx.c` / Switchroot）。许可证全文见 `LICENSES/`。
+- **本仓库已包含对应驱动源码**（`src/`）和许可证文本（`LICENSES/`），以满足 GPL 源码分发要求；各文件版权/许可证以文件内 SPDX/版权头和上游仓库为准。逐项来源见 `DRIVER_SOURCES.md`。
 - **本仓库的文档、排查笔记、报告**（`docs/`、`notes/`、`reports/`、`README.md`、`STATUS.md` 等）的许可证**待定**；发布前请维护者确认（建议与上游兼容的 MIT 或 CC-BY-4.0）。
 - 本仓库**不包含** WDK、固件、密钥、证书或任何第三方二进制。
 
