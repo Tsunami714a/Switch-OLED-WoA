@@ -200,6 +200,14 @@ typedef struct _SWBAT_DEVICE {
     SWDOCK_STATE Dock;
     NTSTATUS DockStatus, DockLastError;
     BOOLEAN DockFault, DockInputDone;
+    /* v12: PD/I2C health, dock heartbeat and opt-in HPD-gated HubOn resend */
+    BOOLEAN HubResendEnabled;
+    ULONG HubResendMax, DockResendCount, DockResends;
+    BOOLEAN DockHpdPrev;
+    ULONG DockHeartbeat, DockI2cErrors;
+    ULONG PdFailures, PdResets;
+    ULONGLONG PdBackoffUntil;
+    ULONGLONG DockInputRetryAt;
 } SWBAT_DEVICE, *PSWBAT_DEVICE;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SWBAT_DEVICE, SwBatGetDevice)
 
@@ -415,6 +423,7 @@ static NTSTATUS SwBatConfigureSink(PSWBAT_DEVICE Dev)
     UCHAR Pdos[29], Cur[5], In = 0;
     USHORT Status1 = 0;
     ULONG Pdo1 = 0, Pdo, Mv = 0, Ma = 0, LimitMa, Code, I;
+    ULONG PdFails = 0;
     BOOLEAN Contract = FALSE;
     NTSTATUS Status;
 
@@ -428,6 +437,7 @@ static NTSTATUS SwBatConfigureSink(PSWBAT_DEVICE Dev)
     for (I = 0; I < 10 && !Contract; ++I) {
         if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &Status1)) && (Status1 & BM_SPDSNK) != 0 &&
             NT_SUCCESS(SwBatReadRegs(Dev->Pd, BM_CURRENT_PDO, Cur, sizeof(Cur)))) {
+            PdFails = 0;
             Pdo = SwBatLe32(&Cur[1]);
             if ((Pdo >> 30) == 0 && Pdo != 0) {
                 Mv = ((Pdo >> 10) & 0x3FF) * 50;
@@ -435,8 +445,12 @@ static NTSTATUS SwBatConfigureSink(PSWBAT_DEVICE Dev)
                 Contract = TRUE;
                 break;
             }
+        } else if (++PdFails >= 2) {
+            break;                       /* BM92T is not answering; do not hold the lock for 5 s */
         }
-        SwBatSleepMs(500);
+        if (I < 9) {
+            SwBatSleepMs(500);
+        }
     }
     SwBatTrace(L"UsbcContractMv", Mv);
     SwBatTrace(L"UsbcContractMa", Ma);
@@ -445,12 +459,18 @@ static NTSTATUS SwBatConfigureSink(PSWBAT_DEVICE Dev)
     if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &Status1)) &&
         ((Status1 >> BM_DR_SHIFT) & 3) == BM_DR_UFP && (Pdo1 & BM_PDO_DRD) != 0) {
         UCHAR Cmd[2] = { (UCHAR)(BM_DR_SWAP_CMD & 0xFF), (UCHAR)(BM_DR_SWAP_CMD >> 8) };
+        ULONG SwapFails = 0;
         if (NT_SUCCESS(SwBatWriteRegs(Dev->Pd, BM_COMMAND, Cmd, 2))) {
             for (I = 0; I < 20; ++I) {
                 SwBatSleepMs(100);
-                if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &Status1)) && (Status1 & BM_CMD_BUSY) == 0 &&
-                    ((Status1 >> BM_DR_SHIFT) & 3) == BM_DR_DFP) {
-                    break;
+                if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &Status1))) {
+                    SwapFails = 0;
+                    if ((Status1 & BM_CMD_BUSY) == 0 &&
+                        ((Status1 >> BM_DR_SHIFT) & 3) == BM_DR_DFP) {
+                        break;
+                    }
+                } else if (++SwapFails >= 3) {
+                    break;               /* do not block the battery timer on a dead PD */
                 }
             }
         }
@@ -555,9 +575,15 @@ static VOID SwBatDpWaitNotBusy(PSWBAT_DEVICE Dev)
 {
     USHORT S1 = 0;
     ULONG I;
+    ULONG Fails = 0;
     for (I = 0; I < 40; ++I) {
-        if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &S1)) && (S1 & BM_CMD_BUSY) == 0) {
-            return;
+        if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &S1))) {
+            Fails = 0;
+            if ((S1 & BM_CMD_BUSY) == 0) {
+                return;
+            }
+        } else if (++Fails >= 5) {
+            break;                       /* PD is gone; do not spin for 200 ms */
         }
         SwBatSleepMs(5);
     }
@@ -570,17 +596,72 @@ static NTSTATUS SwBatDpCmd(PSWBAT_DEVICE Dev, USHORT Cmd)
     return SwBatWriteRegs(Dev->Pd, BM_COMMAND, B, 2);
 }
 
+/* v12: BM92T/PD health. A timed-out BM92T must not make the 500 ms USB timer
+ * keep the lock forever or let the battery timer starve; back off and do one
+ * explicit BM92T SYS_RESET (0x0D0D) after repeated I2C failures. The I2C bus
+ * clear itself is performed by tegra210i2c on timeout. */
+static BOOLEAN SwBatPdUsable(PSWBAT_DEVICE Dev)
+{
+    return KeQueryInterruptTime() / 10000u >= Dev->PdBackoffUntil;
+}
+
+static VOID SwBatPdNoteOk(PSWBAT_DEVICE Dev)
+{
+    Dev->PdFailures = 0;
+    Dev->PdBackoffUntil = 0;
+}
+
+static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
+{
+    ULONG Shift, Backoff;
+    UCHAR Reset[2] = { 0x0D, 0x0D };
+    NTSTATUS ResetStatus;
+
+    Shift = Dev->PdFailures < 4 ? Dev->PdFailures : 4;
+    Backoff = 1000u << Shift;
+    if (Backoff > 30000u) {
+        Backoff = 30000u;
+    }
+    Dev->PdFailures++;
+    SwBatTrace(L"PdI2cError", (ULONG)Status);
+    SwBatTrace(L"PdFailures", Dev->PdFailures);
+    SwBatTrace(L"PdBackoffMs", Backoff);
+    if (Dev->PdFailures >= 3) {
+        ResetStatus = SwBatWriteRegs(Dev->Pd, BM_COMMAND, Reset, sizeof(Reset));
+        SwBatSleepMs(50);
+        SwBatTrace(L"PdResetStatus", (ULONG)ResetStatus);
+        SwDockStopped(&Dev->Dock);
+        Dev->DockInputDone = FALSE;
+        Dev->DockInputRetryAt = 0;
+        Dev->DockHpdPrev = FALSE;
+        Dev->DockResendCount = 0;
+        if (Dev->DpUp) {
+            SwBatDpSetUp(Dev, FALSE, 0);
+        }
+        Dev->PdFailures = 0;
+        Dev->PdResets++;
+        SwBatTrace(L"PdResets", Dev->PdResets);
+        Backoff = 5000;
+    }
+    Dev->PdBackoffUntil = Now + Backoff;
+}
+
 /* ALERT is read-to-clear: OR of all bits seen until one of Want, 0 on timeout. */
 static USHORT SwBatDpWaitAlert(PSWBAT_DEVICE Dev, USHORT Want, ULONG TimeoutMs)
 {
     USHORT A = 0, Seen = 0;
     ULONG T;
+    ULONG Fails = 0;
     for (T = 0; T < TimeoutMs; T += 10) {
         if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_ALERT_STATUS, &A))) {
+            Fails = 0;
             Seen |= A;
             if ((Seen & Want) != 0) {
                 return Seen;
             }
+        } else if (++Fails >= 5) {
+            SwBatPdNoteFail(Dev, STATUS_IO_TIMEOUT, KeQueryInterruptTime() / 10000u);
+            break;                       /* PD is gone; do not spin for 3 s */
         }
         SwBatSleepMs(10);
     }
@@ -591,10 +672,19 @@ static USHORT SwBatDpWaitAlert(PSWBAT_DEVICE Dev, USHORT Want, ULONG TimeoutMs)
 static BOOLEAN SwBatDpVdm(PSWBAT_DEVICE Dev, const UCHAR *Msg, ULONG Len, PUCHAR Reply)
 {
     USHORT A = 0;
+    NTSTATUS Status;
+    if (!SwBatPdUsable(Dev)) {
+        return FALSE;
+    }
     RtlZeroMemory(Reply, 29);
     (VOID)SwBatRead16(Dev->Pd, BM_ALERT_STATUS, &A);         /* drop stale alerts */
     SwBatDpWaitNotBusy(Dev);
-    if (!NT_SUCCESS(SwBatWriteBlock(Dev->Pd, Msg, Len)) || !NT_SUCCESS(SwBatDpCmd(Dev, BM_CMD_SEND_VDM))) {
+    Status = SwBatWriteBlock(Dev->Pd, Msg, Len);
+    if (NT_SUCCESS(Status)) {
+        Status = SwBatDpCmd(Dev, BM_CMD_SEND_VDM);
+    }
+    if (!NT_SUCCESS(Status)) {
+        SwBatPdNoteFail(Dev, Status, KeQueryInterruptTime() / 10000u);
         return FALSE;
     }
     if ((SwBatDpWaitAlert(Dev, BM_ALERT_VDM_RECEIVED, 1500) & BM_ALERT_VDM_RECEIVED) == 0) {
@@ -634,12 +724,21 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
                                        64, 0, 0, 128 };
     UCHAR Vdm[29], Caps[5], Cfg[6];
     USHORT S1 = 0, Dp = 0, A, Vid, Pid;
-    ULONG W0, W2, Type, I;
+    ULONG W0, W2, Type, I, HpdFails;
     BOOLEAN Dock, Generic;
     UCHAR Pin;
+    NTSTATUS S1Status;
 
     SwBatTrace(L"DpAltTries", ++Dev->DpTries);
-    if (!NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &S1)) || ((S1 >> BM_DR_SHIFT) & 3) != BM_DR_DFP) {
+    if (!Dev->DpAllowed || !SwBatPdUsable(Dev)) {
+        return 0;
+    }
+    S1Status = SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
+    if (!NT_SUCCESS(S1Status)) {
+        SwBatPdNoteFail(Dev, S1Status, KeQueryInterruptTime() / 10000u);
+        return 1;
+    }
+    if (((S1 >> BM_DR_SHIFT) & 3) != BM_DR_DFP) {
         return 1;
     }
     (VOID)SwBatWriteRegs(Dev->Pd, BM_DP_ALERT_EN, (const UCHAR *)"\0\0", 2);   /* as L4T */
@@ -744,6 +843,9 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
         (VOID)SwBatDpVdm(Dev, Led, sizeof(Led), Vdm);
         SwBatSleepMs(500);
         for (I = 0; I < 10; ++I) {
+            if (!SwBatPdUsable(Dev)) {
+                break;
+            }
             if (!SwBatDpVdm(Dev, HubOn, sizeof(HubOn), Vdm)) {
                 break;
             }
@@ -754,13 +856,24 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
         }
     }
     /* Wait up to 3 s for the partner to raise the DP signal (HPD). */
+    HpdFails = 0;
     for (I = 0; I < 30; ++I) {
-        if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp)) && (Dp & BM_DP_SIGNAL_ON) != 0) {
+        if (!SwBatPdUsable(Dev)) {
+            break;
+        }
+        if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp))) {
+            HpdFails = 0;
+            if ((Dp & BM_DP_SIGNAL_ON) != 0) {
+                break;
+            }
+        } else if (++HpdFails >= 3) {
             break;
         }
         SwBatSleepMs(100);
     }
-    SwBatDpSetUp(Dev, TRUE, Dp);
+    /* Only report DP up when the partner actually raises HPD; do not leave
+     * DpAltUp stuck at 1 for a link that never came up. */
+    SwBatDpSetUp(Dev, (Dp & BM_DP_SIGNAL_ON) != 0, Dp);
     return 10;
 }
 
@@ -769,12 +882,15 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
 static VOID SwBatDpAltCheck(PSWBAT_DEVICE Dev)
 {
     USHORT Dp = 0;
-    if (!Dev->DpAllowed || Dev->Pd == NULL) {
+    if (!Dev->DpAllowed || Dev->Pd == NULL || !SwBatPdUsable(Dev)) {
         return;
     }
     if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp)) && (Dp & BM_DP_EN) != 0) {
         SwBatTrace(L"DpAltStep", 11);                       /* already in DP mode (UEFI) */
-        SwBatDpSetUp(Dev, TRUE, Dp);
+        SwBatDpSetUp(Dev, (Dp & BM_DP_SIGNAL_ON) != 0, Dp);
+        return;
+    }
+    if (!SwBatPdUsable(Dev)) {
         return;
     }
     SwBatTrace(L"DpAltStep", SwBatDpAltEnter(Dev));
@@ -833,14 +949,44 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
     NTSTATUS s;
     unsigned Before;
     int32_t Result;
+    ULONGLONG Now;
+    BOOLEAN Hpd, HpdRise, Stop;
 
     if (!Dev->Pd || Dev->PdBoard != SwBatAula) {
         return;
+    }
+    Now = KeQueryInterruptTime() / 10000u;
+    Dev->DockHeartbeat++;
+    if ((Dev->DockHeartbeat % 10u) == 1u) {
+        SwBatTrace(L"DockHeartbeat", Dev->DockHeartbeat);
     }
     if (Dev->Usbc != UsbcSink && !Dev->Dock.owned) {
         if (Dev->DpUp) {
             SwBatDpSetUp(Dev, FALSE, 0);
         }
+        Dev->DockInputDone = FALSE;
+        Dev->DockInputRetryAt = 0;
+        Dev->DockHpdPrev = FALSE;
+        return;
+    }
+    if (!Dev->DpAllowed) {
+        SwBatTrace(L"DockDpAltDisabled", 1);
+        if (Dev->Dock.owned) {
+            (VOID)SwBatRead16(Dev->Pd, BM_ALERT_STATUS, &Alert);
+            (VOID)SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
+            (VOID)SwDockTick(&Dev->Dock, &Io, SwBatAula, Alert, S1, Now, TRUE);
+        }
+        if (Dev->DpUp) {
+            SwBatDpSetUp(Dev, FALSE, 0);
+        }
+        Dev->DockInputDone = FALSE;
+        Dev->DockInputRetryAt = 0;
+        Dev->DockHpdPrev = FALSE;
+        Dev->DockResendCount = 0;
+        return;
+    }
+    if (!SwBatPdUsable(Dev)) {
+        SwBatTrace(L"DockPdBackoff", 1);
         return;
     }
     s = SwBatRead16(Dev->Pd, BM_ALERT_STATUS, &Alert);
@@ -848,33 +994,19 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
         s = SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
     }
     if (!NT_SUCCESS(s)) {
+        Dev->DockI2cErrors++;
+        SwBatTrace(L"DockI2cErrors", Dev->DockI2cErrors);
+        SwBatPdNoteFail(Dev, s, Now);
         return;
     }
+    SwBatPdNoteOk(Dev);
     Before = Dev->Dock.phase;
-    {
-        uint64_t Now = KeQueryInterruptTime() / 10000u;
-        Result = SwDockTick(&Dev->Dock, &Io, SwBatAula, Alert, S1, Now, FALSE);
-        SwBatTrace(L"DockOldHub", Dev->Dock.old_hub ? 1u : 0u);
-        /* HubOn is only sent once before SwDockReady. If the DP cable was
-         * unplugged (dock powers its hub down) or HPD was low during the
-         * initial HubOn, nothing ever re-enables the hub. Re-enter the Hub
-         * phase every ~5 s while Ready so a restored DP/HPD brings the hub
-         * back; reset the state-machine deadline because SwDockTick checks it
-         * before dispatching to the Hub state. */
-        {
-            static ULONG HubResendPolls, HubResends;
-            if (Dev->Dock.phase == SwDockReady) {
-                if (++HubResendPolls >= 10) {
-                    HubResendPolls = 0;
-                    Dev->Dock.phase = SwDockHubDelay;
-                    Dev->Dock.not_before = Now + 100;
-                    Dev->Dock.deadline = Now + 5000;
-                    SwBatTrace(L"DockHubResend", ++HubResends);
-                }
-            } else {
-                HubResendPolls = 0;
-            }
-        }
+    Stop = Dev->Stopping || (Dev->Usbc != UsbcSink);
+    Result = SwDockTick(&Dev->Dock, &Io, SwBatAula, Alert, S1, Now, Stop);
+    SwBatTrace(L"DockOldHub", Dev->Dock.old_hub ? 1u : 0u);
+    if (Dev->Dock.resend_failed) {
+        SwBatTrace(L"DockHubResendFailed", (ULONG)Dev->Dock.error);
+        Dev->Dock.resend_failed = 0;
     }
     if (Dev->Dock.phase != Before) {
         SwBatTrace(L"DockPhase", Dev->Dock.phase);
@@ -884,21 +1016,49 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
         SwBatTrace(L"DockConfigured", Dev->Dock.configured ? 1u : 0u);
         SwBatTrace(L"DockHubReady", Dev->Dock.hub_ready ? 1u : 0u);
     }
+    Hpd = (Dev->Dock.dp_status & BM_DP_SIGNAL_ON) != 0;
+    HpdRise = Hpd && !Dev->DockHpdPrev;
+    if (Hpd != Dev->DockHpdPrev) {
+        SwBatTrace(L"DockHpdEdge", Hpd ? 1u : 0u);
+    }
+    Dev->DockHpdPrev = Hpd;
+    /* v12: HubOn resend is opt-in (HubResend=1), capped, and triggered only
+     * by a real HPD rising edge while docked and Ready. Default is off. */
+    if (Dev->Dock.phase == SwDockReady && Dev->HubResendEnabled && Dev->DpAllowed &&
+        Dev->Usbc == UsbcSink && Dev->Dock.configured && !Dev->Dock.old_hub &&
+        Dev->DockResendCount < Dev->HubResendMax && HpdRise) {
+        Dev->Dock.resending = 1;
+        Dev->Dock.retries = 0;
+        Dev->Dock.phase = SwDockHubDelay;
+        Dev->Dock.not_before = Now + 100;
+        Dev->Dock.deadline = Now + 5000;
+        Dev->DockResendCount++;
+        SwBatTrace(L"DockHubResend", ++Dev->DockResends);
+        SwBatTrace(L"DockHubResendCount", Dev->DockResendCount);
+    }
     if (Dev->Dock.configured) {
         /* Re-notify every poll: the KMD registers its callback when its dock
-         * thread starts, which can be after our first Up notification. */
-        SwBatDpSetUp(Dev, TRUE, Dev->Dock.dp_status);
+         * thread starts, which can be after our first Up notification. Only
+         * report Up while the real HPD bit is present. */
+        SwBatDpSetUp(Dev, (Dev->Dock.dp_status & BM_DP_SIGNAL_ON) != 0, Dev->Dock.dp_status);
     } else if (Dev->DpUp) {
         SwBatDpSetUp(Dev, FALSE, 0);
     }
-    if (Dev->Dock.phase == SwDockReady && !Dev->DockInputDone) {
+    if (Dev->Dock.phase == SwDockReady && !Dev->DockInputDone && Now >= Dev->DockInputRetryAt) {
         NTSTATUS cs;
-        Dev->DockInputDone = TRUE;
         cs = SwBatConfigureSink(Dev);
         SwBatTrace(L"DockInputPolicyStatus", (ULONG)cs);
+        if (NT_SUCCESS(cs)) {
+            Dev->DockInputDone = TRUE;
+        } else {
+            Dev->DockInputRetryAt = Now + 2000;
+        }
     }
     if (Dev->Dock.phase == SwDockIdle || Dev->Dock.phase == SwDockFailed) {
         Dev->DockInputDone = FALSE;
+        Dev->DockInputRetryAt = 0;
+        Dev->DockHpdPrev = FALSE;
+        Dev->DockResendCount = 0;
     }
 }
 
@@ -998,11 +1158,27 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
     BOOLEAN Inserted, HostSeen, SinkSeen, PartnerPower;
     USBC_STATE Old = Dev->Usbc;
     NTSTATUS Status;
+    ULONGLONG Now;
+
     SwBatTrace(L"DbgStage", 40);
-    if (!NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS1, &S1)) || !NT_SUCCESS(SwBatRead16(Dev->Pd, BM_STATUS2, &S2))) {
-        Dev->HostStreak = Dev->SinkStreak = 0;
+    Now = KeQueryInterruptTime() / 10000u;
+    if (!SwBatPdUsable(Dev)) {
+        SwBatTrace(L"UsbcPdBackoff", 1);
         return;
     }
+    Status = SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
+    if (!NT_SUCCESS(Status)) {
+        Dev->HostStreak = Dev->SinkStreak = 0;
+        SwBatPdNoteFail(Dev, Status, Now);
+        return;
+    }
+    Status = SwBatRead16(Dev->Pd, BM_STATUS2, &S2);
+    if (!NT_SUCCESS(Status)) {
+        Dev->HostStreak = Dev->SinkStreak = 0;
+        SwBatPdNoteFail(Dev, Status, Now);
+        return;
+    }
+    SwBatPdNoteOk(Dev);
     (VOID)SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
     Inserted = (S1 & BM_INSERT) != 0;
     PartnerPower = ((Sys >> 6) & 3) == 1 || ((Sys >> 6) & 3) == 2;     /* BQ sees input power */
@@ -1030,11 +1206,17 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
         if (Dev->SinkStreak >= USBC_STREAK) {
             NTSTATUS cs;
             SwBatTrace(L"UsbcSinkStatus", 0);
-            /* Match WinX: set the sink input limit before HubOn/DP setup. */
+            /* Sink-time policy gives a charger its input limit immediately.
+             * For a dock this is only the 5 V/500 mA starting contract: keep
+             * DockInputDone FALSE so the Ready state re-reads the 15 V PDO
+             * after PS_RDY (Claude F10). */
             cs = SwBatConfigureSink(Dev);
             SwBatTrace(L"UsbcSinkPolicyStatus", (ULONG)cs);
-            Dev->DockInputDone = NT_SUCCESS(cs) ? TRUE : FALSE;
-            Dev->Usbc = UsbcSink;                /* WinX dock state machine owns RDO/DR swap/DP */
+            Dev->DockInputDone = FALSE;
+            Dev->DockInputRetryAt = 0;
+            if (NT_SUCCESS(cs)) {
+                Dev->Usbc = UsbcSink;            /* WinX dock state machine owns RDO/DR swap/DP */
+            }
         } else if (Dev->HostStreak >= USBC_STREAK) {
             SwBatTrace(L"UsbcHostBranch", 1);
             Status = SwBatUsbPortInit(Dev);
@@ -1064,27 +1246,67 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
                 SwBatTrace(L"UsbcVbusOffStatus", (ULONG)SwBatSetBqMode(Dev, BQ_MODE_CHARGE));
             }
             Dev->Usbc = UsbcIdle;
+            Dev->DockInputDone = FALSE;
+            Dev->DockInputRetryAt = 0;
             Dev->HostStreak = Dev->SinkStreak = Dev->GoneStreak = Dev->StuckPolls = 0;
-        } else {
-            if (Dev->Usbc == UsbcHost && Inserted) {
+        } else if (Dev->Usbc == UsbcHost) {
+            if (!HostSeen) {
+                /* v12: a source appeared (PartnerPower) or the partner left:
+                 * stop sourcing VBUS instead of leaving the boost on. */
+                NTSTATUS bs;
+                SwBatTrace(L"UsbcVbusRefused", S1);
+                bs = SwBatSetBqMode(Dev, BQ_MODE_CHARGE);
+                SwBatTrace(L"UsbcVbusOffStatus", (ULONG)bs);
+                if (NT_SUCCESS(bs)) {
+                    if (Dev->DpUp) {
+                        SwBatDpSetUp(Dev, FALSE, 0);
+                    }
+                    Dev->Usbc = UsbcIdle;
+                    Dev->DockInputDone = FALSE;
+                    Dev->DockInputRetryAt = 0;
+                    Dev->HostStreak = Dev->SinkStreak = 0;
+                }
+            } else {
                 SwBatCheckBoost(Dev, Sys);
                 /* v8: unpowered DP adapters: try DP Alt once, 2 s after VBUS on */
                 if (!Dev->DpUp && Dev->DpHostPolls < DPALT_HOST_POLLS &&
                     ++Dev->DpHostPolls == DPALT_HOST_POLLS) {
                     SwBatDpAltCheck(Dev);
                 }
+                if (!Dev->DpUp && Dev->DpHostPolls >= DPALT_HOST_POLLS) {
+                    /* HPD may rise after the one-shot enter attempt; reflect it
+                     * instead of leaving DpAltUp FALSE forever. */
+                    USHORT Dp = 0;
+                    if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp)) &&
+                        (Dp & BM_DP_EN) != 0 && (Dp & BM_DP_SIGNAL_ON) != 0) {
+                        SwBatDpSetUp(Dev, TRUE, Dp);
+                    }
+                }
+                /* v9: re-notify Host DP state periodically (WinX DockPoll does
+                 * this for the dock path, which is handled below). */
+                if (!(Dev->DpUp && ++Dev->DpNotifyPolls >= DPALT_NOTIFY_POLLS)) {
+                    break;
+                }
+                {
+                    USHORT Dp = Dev->DpStatus;
+                    (VOID)SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp);
+                    SwBatDpSetUp(Dev, (Dp & BM_DP_SIGNAL_ON) != 0, Dp);
+                }
             }
-            /* For the dock, WinX DockPoll owns DP notifications; the old
-             * BM_DP_STATUS path cleared DpUp after the first notification. */
-            if (Dev->Usbc == UsbcSink ||
-                !(Dev->DpUp && ++Dev->DpNotifyPolls >= DPALT_NOTIFY_POLLS)) {
-                break;
+        } else { /* UsbcSink */
+            if (Inserted && HostSeen) {
+                /* v12: the source role disappeared while still inserted;
+                 * debounce back to Idle before driving VBUS (WinX behavior). */
+                SwBatTrace(L"UsbcSinkToHost", S1);
+                if (Dev->DpUp) {
+                    SwBatDpSetUp(Dev, FALSE, 0);
+                }
+                Dev->Usbc = UsbcIdle;
+                Dev->DockInputDone = FALSE;
+                Dev->DockInputRetryAt = 0;
+                Dev->HostStreak = Dev->SinkStreak = 0;
             }
-            {
-                USHORT Dp = Dev->DpStatus;
-                (VOID)SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp);
-                SwBatDpSetUp(Dev, (Dp & BM_DP_EN) != 0, Dp);
-            }
+            /* For the dock, WinX DockPoll owns DP notifications. */
         }
         break;
     }
@@ -1104,10 +1326,26 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
     BOOLEAN PartnerPower;
 
     Dev->Usbc = UsbcIdle;
+    Dev->HostStreak = Dev->SinkStreak = Dev->GoneStreak = Dev->StuckPolls = 0;
+    Dev->DockInputDone = FALSE;
+    Dev->DockInputRetryAt = 0;
+    Dev->DockHpdPrev = FALSE;
+    Dev->DockResendCount = 0;
+    Dev->DockResends = 0;
+    Dev->DockHeartbeat = 0;
+    Dev->DockI2cErrors = 0;
+    Dev->PdFailures = 0;
+    Dev->PdBackoffUntil = 0;
+    Dev->HubResendEnabled = SwBatRegGet(L"HubResend", 0) != 0;
+    Dev->HubResendMax = SwBatRegGet(L"HubResendMax", 2);
+    if (Dev->HubResendMax > 8) {
+        Dev->HubResendMax = 8;
+    }
     SwBatTrace(L"UsbcStartEnter", 1);
     SwBatTrace(L"DbgStage", 20);
     (VOID)SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
     SwBatTrace(L"DbgStage", 21);
+    (VOID)SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
     (VOID)SwBatRead16(Dev->Pd, BM_STATUS2, &S2);
     PartnerPower = ((Sys >> 6) & 3) == 1 || ((Sys >> 6) & 3) == 2;
     SwBatTrace(L"UsbcStartStatus1", S1);
@@ -1119,11 +1357,12 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
         SwBatUsbPins(TRUE);
     } else if (PartnerPower) {
         Dev->Usbc = UsbcSink;                       /* WinX dock state machine takes over */
-        Dev->DockInputDone = FALSE;
     }
     SwBatTrace(L"UsbcStartState", Dev->Usbc);
     SwBatTrace(L"UsbcState", Dev->Usbc);           /* v5: otherwise a value from an earlier boot stays */
     SwBatTrace(L"UsbcStartReg01", Pwr);
+    SwBatTrace(L"HubResendEnabled", Dev->HubResendEnabled ? 1u : 0u);
+    SwBatTrace(L"HubResendMax", Dev->HubResendMax);
     SwBatTrace(L"DbgStage", 22);
 }
 
@@ -1171,41 +1410,54 @@ static NTSTATUS SwBatReadStatus(PSWBAT_DEVICE Dev, PBATTERY_STATUS Out)
 {
     USHORT Soc = 0, Vcell = 0;
     UCHAR Sys = 0;
-    ULONG Percent, VbusStat, ChrgStat;
-    BOOLEAN Online;
-    NTSTATUS Status;
+    ULONG Percent = 0, VbusStat, ChrgStat;
+    BOOLEAN Online, GaugeOk = FALSE, ChargerOk = FALSE;
+    NTSTATUS GaugeStatus, Status;
 
-    Status = SwBatRead16(Dev->Gauge, GAUGE_REPSOC, &Soc);
-    if (NT_SUCCESS(Status)) {
-        Status = SwBatRead16(Dev->Gauge, GAUGE_VCELL, &Vcell);
+    /* Gauge and charger are independent I2C devices. A gauge timeout must not
+     * stop us from reading BQ SYS_STAT: otherwise AC/charging never updates
+     * and the battery icon stays stale after plug/unplug. */
+    GaugeStatus = SwBatRead16(Dev->Gauge, GAUGE_REPSOC, &Soc);
+    if (NT_SUCCESS(GaugeStatus)) {
+        GaugeStatus = SwBatRead16(Dev->Gauge, GAUGE_VCELL, &Vcell);
     }
-    if (!NT_SUCCESS(Status)) {
-        SwBatTrace(L"LastGaugeError", (ULONG)Status);
-        return Status;
-    }
-    Percent = Soc >> 8;
-    if (Percent > 100) {
-        Percent = 100;
-    }
-    if (!NT_SUCCESS(SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1))) {
-        Sys = 0;                     /* unknown: treat as on battery */
-    }
-    VbusStat = (Sys >> 6) & 3;
-    ChrgStat = (Sys >> 4) & 3;
-    Online = (VbusStat == 1 || VbusStat == 2) && (Sys & 0x04) != 0;   /* OTG (3) = Switch supplies VBUS */
-
-    Out->PowerState = 0;
-    if (Online) {
-        Out->PowerState |= BATTERY_POWER_ON_LINE;
-        if (ChrgStat == 1 || ChrgStat == 2) {
-            Out->PowerState |= BATTERY_CHARGING;
+    if (NT_SUCCESS(GaugeStatus)) {
+        GaugeOk = TRUE;
+        Percent = Soc >> 8;
+        if (Percent > 100) {
+            Percent = 100;
         }
     } else {
-        Out->PowerState |= BATTERY_DISCHARGING;
+        SwBatTrace(L"LastGaugeError", (ULONG)GaugeStatus);
     }
-    Out->Capacity = Percent;
-    Out->Voltage = ((ULONG)(Vcell >> 3) * 625u) / 1000u;
+
+    Status = SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
+    if (NT_SUCCESS(Status)) {
+        ChargerOk = TRUE;
+        VbusStat = (Sys >> 6) & 3;
+        ChrgStat = (Sys >> 4) & 3;
+        Online = (VbusStat == 1 || VbusStat == 2) && (Sys & 0x04) != 0;   /* OTG (3) = Switch supplies VBUS */
+        Out->PowerState = 0;
+        if (Online) {
+            Out->PowerState |= BATTERY_POWER_ON_LINE;
+            if (ChrgStat == 1 || ChrgStat == 2) {
+                Out->PowerState |= BATTERY_CHARGING;
+            }
+        } else {
+            Out->PowerState |= BATTERY_DISCHARGING;
+        }
+    } else {
+        /* Keep the previous AC/charging state rather than inventing "on battery". */
+        SwBatTrace(L"LastChargerError", (ULONG)Status);
+        Out->PowerState = Dev->Last.PowerState;
+    }
+
+    Out->Capacity = GaugeOk ? Percent : Dev->Last.Capacity;
+    Out->Voltage = GaugeOk ? (((ULONG)(Vcell >> 3) * 625u) / 1000u) : Dev->Last.Voltage;
     Out->Rate = (LONG)BATTERY_UNKNOWN_RATE;
+    if (!GaugeOk && !ChargerOk) {
+        return GaugeStatus;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -1309,9 +1561,6 @@ NTSTATUS SwBatQueryStatus(PVOID Context, ULONG BatteryTag, PBATTERY_STATUS Batte
     }
     WdfWaitLockAcquire(Dev->Lock, NULL);
     Status = SwBatReadStatus(Dev, BatteryStatus);
-    if (NT_SUCCESS(Status)) {
-        Dev->Last = *BatteryStatus;
-    }
     WdfWaitLockRelease(Dev->Lock);
     return Status;
 }
@@ -1343,6 +1592,9 @@ VOID SwBatEvtTimer(WDFTIMER Timer)
         SwBatTrace(L"LastCapacity", Now.Capacity);
         SwBatTrace(L"LastVoltage", Now.Voltage);
         SwBatTraceCurrent(Dev, Now.Voltage);
+        /* v11: timer owns Dev->Last so a QueryStatus between ticks cannot
+         * swallow a power-state transition; notify below uses the old value. */
+        Dev->Last = Now;
     }
     WdfWaitLockRelease(Dev->Lock);
     SwBatTrace(L"TimerRuns", (ULONG)InterlockedIncrement(&Dev->TimerRuns));
@@ -1522,6 +1774,20 @@ VOID SwBatEvtSelfManagedIoCleanup(WDFDEVICE Device)
     if (Dev->UsbcTimer != NULL) {
         WdfTimerStop(Dev->UsbcTimer, TRUE);
     }
+    if (Dev->Pd != NULL && Dev->Dock.owned) {
+        ULONG I;
+        WdfWaitLockAcquire(Dev->Lock, NULL);
+        for (I = 0; I < 6 && Dev->Dock.owned; ++I) {
+            SwBatDockPoll(Dev);
+            if (Dev->Dock.owned) {
+                SwBatSleepMs(100);
+            }
+        }
+        if (Dev->Dock.owned) {
+            SwDockStopped(&Dev->Dock);
+        }
+        WdfWaitLockRelease(Dev->Lock);
+    }
     if (Dev->DpCallback != NULL) {
         ObDereferenceObject(Dev->DpCallback);       /* the object itself stays (OBJ_PERMANENT) */
         Dev->DpCallback = NULL;
@@ -1590,7 +1856,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         RtlCopyMemory(&SwBatParamsPath[RegistryPath->Length / sizeof(WCHAR)], L"\\Parameters", sizeof(L"\\Parameters"));
         (VOID)RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, SwBatParamsPath);
     }
-    SwBatTrace(L"DriverVersion", 10);
+    SwBatTrace(L"DriverVersion", 27);
 
     WDF_DRIVER_CONFIG_INIT(&Config, SwBatEvtDeviceAdd);
     return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &Config, WDF_NO_HANDLE);
