@@ -53,6 +53,14 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > Switch Lite 适配项目见 [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)。
 
+### 1.3 系统精简与性能（2026-12-18）
+
+开机后曾出现 CPU 100%（998 MHz）卡顿；排查确认是 **系统/软件负载**，不是 GPU/KMD 驱动（GPU 0%、DWM 0%、磁盘 0%、无换页；高 CPU 内核线程在 `ntoskrnl.exe`，不在 `tegragpurender.sys`）。
+
+已做系统精简（离线改 SYSTEM hive + 在线移除组件/启动项）：停用 Defender/安全中心、Windows Update/遥测/诊断/搜索索引/SysMain、Widgets/WebView2、OneDrive 自启、打印/地图/Xbox/远程/传感器/钱包等冗余服务；卸载 Edge/Outlook（OneDrive 二进制保留但无启动/进程）；**触摸键盘、SSH、WiFi、音频/HID 和所有 Switch 驱动保持不变**。
+
+**重启后实测：CPU 100% → 12%，CPU 频率 998 → 1786 MHz，`System` 内核线程 94–132% → 2%，`MsMpEng` 无进程，`wscsvc`/`SecurityHealthService`/`WinDefend` 等全部停止/禁用；触摸键盘正常、SSH/WiFi/KMD/switchbattery/swbatt 正常。** 详见 [reports/slim-performance-20261218.md](reports/slim-performance-20261218.md)。注意：Defender/Windows Update 已关闭，属于受控测试环境配置，不适合直接当日常安全系统用。
+
 ---
 
 ## 2. 仓库结构
