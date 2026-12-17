@@ -14,6 +14,8 @@
 | **swhid**（HID/输入） | `src/windows-switch/drivers/swhid/` | `DanilKhmyrov/windows-switch` `drivers/swhid/swhid.c` | I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（swbatt/swhid 共享） | GPL-2.0（`windows-switch`） |
 | **windows-switch 基础版 swbatt/swhid** | `src/windows-switch/drivers/` | `DanilKhmyrov/windows-switch` | 作为上面两个驱动的对照/基础保留 | GPL-2.0 |
 
+> **GPU 驱动（重点）**：`tegragpurender` KMD（当前 build37/v232，`E70078AB`，驱动版本 `0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ 配套 UMD `tegragpuno3d.dll`；**桌面 60 FPS（60 Hz VSync）**，不是 Microsoft Basic Display。详见 `reports/gpu-driver-60fps-20261218.md`。`tgd3d`/NVK 未安装在当前系统（见 `reports/gpu-driver-60fps-20261218.md`）。
+
 ## 2. KMD（`tegragpurender`）出处
 
 - 上游仓库：`https://github.com/ruje0504-2/mesa-switch-woa`（Mesa Switch for Windows ARM64：GM20B WDDM KMD、`tgd3d` D3D UMD、NVK Vulkan）。

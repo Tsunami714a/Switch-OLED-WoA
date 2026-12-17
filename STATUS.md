@@ -198,3 +198,20 @@ DockNotified=1, DockNotifyChildStatus=0
 - `Microsoft.SecHealthUI`、`SecurityHealthService.exe`、`OneDrive` 二进制仍在系统里，但服务/启动已禁用；`WinDefend` 为 Stopped/Manual（若被拉起需复查）。
 - 回滚：用 `F:\switch-woa\backup\slim-offline-20261218\SYSTEM` 覆盖回 SYSTEM hive；日志在 `F:\switch-woa\build\offline-slim-log.txt`、`slim-apply-out.txt`、`slim-boot-check-out.txt`。
 - 详细证据/命令见 `reports/slim-performance-20261218.md`。
+
+## 6. GPU 驱动与 60FPS 桌面（重点）
+
+**GPU 使用我们自己的驱动栈，桌面 60 FPS；不是 Microsoft Basic Display。**
+
+| 项 | 值 |
+|---|---|
+| 设备 | `ACPI\SWOA0F01\0` → `Tegra X1 (GM20B)`，DriverVersion **0.1.0.213**，`oem26.inf`，Status **OK** |
+| KMD | `tegragpurender` RUNNING；`tegragpurender_v232.sys` build37/v232 `E70078AB`，424,352 B |
+| UMD / DriverStore | `tegragpuno3d.dll`；`tegragpurender.inf_arm64_*` |
+| GPU 状态 | `HardwareStatus=0`、`HardwareStage=0x13a`；`BootGpuTargetKhz=729600`、`BootGpuMeasuredKhz=729600`、`BootGpuRailUv=0xc3500` |
+| 面板 / 桌面 | 720×1280，**60 FPS 桌面（60 Hz VSync）**；D3D11 硬件设备可用 |
+
+- 来源：`ruje0504-2/mesa-switch-woa` 本地 `build25-dock`；build38（含 dock 显示修复）**尚未加载**。
+- 60FPS 桌面不影响底座问题：dock target 未激活是推荐/WDDM 拓扑问题，不是 GPU 桌面驱动问题。
+- 历史 2026-12-01 记录为 `tegragpuw1.sys` + `TegraGpuD3DVk.dll` + `libvulkan_nouveau.dll`；当前机上是 `tegragpurender_v232.sys` + `tegragpuno3d.dll`。
+- 详细见 `reports/gpu-driver-60fps-20261218.md`。
