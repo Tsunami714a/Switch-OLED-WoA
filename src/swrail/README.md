@@ -1,4 +1,4 @@
-# swrail — OLED Joy-Con rail driver (UART, no Bluetooth)
+﻿# swrail — OLED Joy-Con rail driver (UART, no Bluetooth)
 
 Task-11 implementation. New, standalone driver; no existing driver modified, not deployed.
 
@@ -15,7 +15,7 @@ Task-11 implementation. New, standalone driver; no existing driver modified, not
 powershell -ExecutionPolicy Bypass -File src\swrail\build-swrail.ps1 -OutDir F:\switch-woa\build\swrail
 ```
 
-Output: `swrail.sys` (29,088 B, build `42CBFCB7...`), `swrail.inf`, `swrail.cdf`.
+Output: `swrail.sys` (30,112 B, build `115A31D3...`), `swrail.inf`, `swrail.cdf`.
 Build uses the WDK 10.0.26100 KMDF 1.15 headers/libs, `vhfkm.lib`, `libcntpr.lib`, and
 `F:\switch-woa\tools\llvm-full\LLVM\bin` clang-cl/lld-link.
 
@@ -27,3 +27,4 @@ Build uses the WDK 10.0.26100 KMDF 1.15 headers/libs, `vhfkm.lib`, `libcntpr.lib
 4. Left rail only after applying the ACPI/UEFI patch and rebuilding/installing the DSDT; check `SWOA0E01`.
 
 See `notes/fix-rail.md` for details, protocol mapping, validation and open blockers.
+

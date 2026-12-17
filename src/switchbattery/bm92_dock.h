@@ -27,11 +27,12 @@ typedef struct {
 typedef struct {
     uint32_t phase, message, epoch, lanes, max_lanes, retries;
     uint32_t pdo, rdo, input_ma;
-    uint64_t deadline, not_before;
+    uint64_t deadline, not_before, failed_at;
     int32_t error;
     uint16_t dp_status;
     uint8_t owned, dp_owned, nintendo, nd_entered, configured, hub_ready;
     uint8_t drd, stopping, side, old_hub;
+    uint8_t resending, resend_failed, stop_retry;
 } SWDOCK_STATE;
 
 static inline uint32_t SwDockLe32(const uint8_t *p)
@@ -41,7 +42,15 @@ static inline void SwDockPut32(uint8_t *p,uint32_t v)
 static inline unsigned SwDockBoardLanes(unsigned board)
 { /* KMD CallbackMode reports Lanes=2; keep Aula at 2 lanes for now. */ return (board==SwBatAula||board==SwBatErista||board==SwBatIowa)?2:0; }
 static inline int32_t SwDockFail(SWDOCK_STATE *d,int32_t error)
-{ d->error=error;d->phase=SwDockFailed;d->configured=d->hub_ready=0;return error; }
+{
+    /* A failed HubOn resend must not tear down a working dock/DP state. */
+    if(d->resending){
+        d->resending=0;d->resend_failed=1;d->error=error;d->retries=0;
+        d->phase=SwDockReady;d->configured=1;d->hub_ready=!d->old_hub;
+        return 0;
+    }
+    d->error=error;d->phase=SwDockFailed;d->configured=d->hub_ready=0;return error;
+}
 static inline int32_t SwDockRead16(const SWDOCK_IO *io,uint8_t reg,uint16_t *v)
 {
     uint8_t b[2];int32_t s=io->read(io->context,reg,b,2);
@@ -124,7 +133,12 @@ static inline int32_t SwDockBegin(SWDOCK_STATE *d,const SWDOCK_IO *io,
     if (!lanes) return SwDockUnsupported;
     if (!(status&0x80) || (status&0x2003)) return SwDockBusy;
     s=SwDockRead16(io,0x18,&dp);if(s)return s;
-    if (dp&0x8000) return SwDockBusy; /* inherited DP belongs to another epoch */
+    if (dp&0x8000) {
+        /* Inherited DP belongs to another epoch: force ExitDp, then stop/re-init
+         * on the next tick instead of returning Busy forever. */
+        d->stopping=1; d->dp_owned=1;
+        return SwDockCommand(d,io,0x3b3b,SwDockExitDp,now);
+    }
     uint32_t epoch=d->epoch+1;memset(d,0,sizeof(*d));d->epoch=epoch?epoch:1;
     d->max_lanes=lanes;d->side=(status>>11)&1;
     if (status&0x1000) {
@@ -161,7 +175,16 @@ static inline int32_t SwDockStopStep(SWDOCK_STATE *d,const SWDOCK_IO *io,
         if (d->dp_owned) return SwDockCommand(d,io,0x3b3b,SwDockExitDp,now);
         return SwDockAfterExit(d,io,status,now);
     }
-    if (now>=d->deadline) return SwDockTimeout; /* keep the owner for retry */
+    if (now>=d->deadline) {
+        if ((status&0x80) && !d->stop_retry) {
+            /* Inserted but busy: one explicit Abort/ExitDp, then force release. */
+            d->stop_retry=1;
+            if (status&0x2000) return SwDockCommand(d,io,0x0101,SwDockAbort,now);
+            if (d->dp_owned) return SwDockCommand(d,io,0x3b3b,SwDockExitDp,now);
+        }
+        SwDockStopped(d);
+        return 0;
+    }
     if (status&0x2000) return 0;
     if (d->phase==SwDockAbort) {
         /* Busy deassertion confirms that the command slot is quiescent. */
@@ -230,14 +253,15 @@ static inline int32_t SwDockReply(SWDOCK_STATE *d,const SWDOCK_IO *io,uint64_t n
         if(!SwDockNintendoReply(v,8,1))break;
         d->phase=SwDockHubDelay;d->not_before=now+500;d->deadline=now+5000;return 0;
     case SwDockHub:
-        if(!SwDockNintendoReply(v,8,0x20))break;
+        if(v[0]!=8 || !SwDockNintendoReply(v,8,0x20))break;
         if(v[5]&1) {
             if(d->retries++>=10)return SwDockFail(d,SwDockTimeout);
             d->phase=SwDockHubRetry;d->not_before=now+250;d->deadline=now+5000;return 0;
         }
         /* Old dock firmware requires a USB device role; this host-only
          * XUSB profile cannot claim that hub as working. DP can still work. */
-        d->hub_ready=!d->old_hub;d->phase=SwDockReady;return 0;
+        d->hub_ready=!d->old_hub;d->retries=0;d->resending=0;d->resend_failed=0;
+        d->phase=SwDockReady;return 0;
     default:break;
     }
     return SwDockFail(d,SwDockProtocol);
@@ -250,7 +274,11 @@ static inline int32_t SwDockTick(SWDOCK_STATE *d,const SWDOCK_IO *io,unsigned bo
     if(!(status&0x80))return SwDockStopStep(d,io,alerts,status,now);
     if((status&3)||(alerts&3))return SwDockFail(d,SwDockProtocol);
     if(d->phase==SwDockIdle)return SwDockBegin(d,io,board,status,now);
-    if(d->phase==SwDockFailed)return d->error;
+    if(d->phase==SwDockFailed) {
+        if(!d->failed_at)d->failed_at=now+5000;
+        if(now>=d->failed_at){SwDockStopped(d);return 0;}
+        return d->error;
+    }
     if(d->side!=((status>>11)&1))return SwDockFail(d,SwDockProtocol);
     if(d->phase==SwDockReady) {
         if(((status>>8)&3)!=2)return SwDockFail(d,SwDockProtocol);

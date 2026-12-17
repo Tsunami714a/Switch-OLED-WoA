@@ -1,0 +1,43 @@
+﻿;
+; swbatt-classfix.inf - reinstall ROOT\SWBATT outside the Battery device class.
+; Keep the existing swbatt_f.sys (EDD739D9); no binary change is required.
+; The current ROOT\SWBATT\0000 has Class=Battery even though swbatt no longer
+; registers a BatteryClass miniport; this INF installs the same service as a
+; System-class root device so Windows no longer exposes it as a second battery.
+;
+[Version]
+Signature   = "$Windows NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%Mfg% = Standard, NTarm64
+
+[Standard.NTarm64]
+%DeviceDesc% = SwBatt_Install, ROOT\SWBATT
+
+[SwBatt_Install.NT]
+CopyFiles = SwBatt_CopyFiles
+
+[SwBatt_Install.NT.Services]
+AddService = swbatt, 0x00000002, SwBatt_Service
+
+[SwBatt_CopyFiles]
+swbatt_f.sys
+
+[SwBatt_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 0
+ErrorControl   = 0
+ServiceBinary  = %12%\swbatt_f.sys
+
+[Strings]
+Mfg         = "windows-10-switch"
+DeviceDesc  = "Switch power/fan bridge (swbatt)"
+ServiceDesc = "swbatt"

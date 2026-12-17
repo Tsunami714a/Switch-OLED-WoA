@@ -1,77 +1,130 @@
-Subject: swrail: proposed OLED left Joy-Con UART-C ACPI node (NOT APPLIED)
+Subject: swrail: OLED rail ACPI (UAR3/SWOA0E01 left UART-C + UAR2 right unhide) - PROPOSAL
 From: l4t-controller
 Date: 2026-12-18
 
-This is a proposal only. It was NOT applied, not compiled into an AML, and not tested.
-It is kept as a patch so the ACPI/UEFI owner can review and apply it together with
-the UEFI clock/pinmux work. The right rail needs no DSDT node: UAR2/NVDA0100 (UID 1,
-UART-B 0x70006040) already exists.
+NOT APPLIED / NOT COMPILED here (iasl/EDK2 not available in this session). Apply to the
+OLED DSDT source used by the UEFI build:
+  * OLED: repos/windows-switch/uefi -> Docker/EDK2 builds upstream NintendoSwitchPkg;
+    its DSDT is patched by dl/patches/nintendoswitchpkg-*.patch. The win11 patch currently
+    HIDES UAR2 with _STA=0 because UART-B was not clocked (see that patch's comment).
+  * WinX (Lite) reference tree: repos/winx/AcpiTables/Dsdt/Dsdt.asl (has UAR2 _STA=0x0F).
+This hunk is written against the WinX Dsdt.asl layout; the same methods/device can be
+ported to NintendoSwitchPkg's Dsdt.asl. Do not apply blindly.
 
-Why:
-- L4T maps left Joy-Con rail to UART-C 0x70006200 (uart_port=3), right rail to
-  UART-B 0x70006040 (uart_port=2). The OLED DSDT only describes UAR2 (right).
-- The existing Sio.asl SWOA0902 node is Switch Lite only (SWITCH_LITE_SIO), and
-  switchsio's SIO protocol is Lite-only. OLED Joy-Con rails use the non-SIO UART
-  protocol (0xA5 handshake, 19 01 03 / 19 81 03 frames, 0x91/0x92/0x94), implemented
-  by swrail.
+Design:
+- Right: UAR2 already exists (NVDA0100 UID1, 0x70006040, IRQ 0x45). Only _STA must be
+  0x0F. UART-B clock is enabled by patches/swrail-uefi-uart.patch; pinmux PG0/PG1 is
+  already in WinX Include/Device/PinMux.h (UART2 rows).
+- Left: new UART-C node UAR3/SWOA0E01, UART-C 0x70006200, IRQ 78, GPIO 171 (tentative
+  detect/home resource copied from Lite Sio.asl; L4T uses detect-gpios; confirm on OLED).
+  SPWR is adapted from Sio.asl's UART-C clock/pinmux sequence (CAR/SMUX/SGIO/SCLK) but
+  does NOT use SWOA0902 and does NOT do Lite SIO flash boot (POR/BOT/RST/HOMP/MCLK).
+  swrail calls ACPI SPWR(1) in D0 and SPWR(0) in D0Exit before touching the UART.
+- Detect: L4T's detect-gpios are not yet mapped for OLED in any local source. GPIO 171
+  in _CRS is the Lite Sio.asl resource; treat it as a placeholder until L4T DTS/UEFI
+  confirms the OLED rail detect pins. swrail v1 hotplug uses UART liveness (1200 ms).
 
-What must happen before this node can work:
-1. UEFI / Tegra210 CAR: enable UART-C clock and configure UART-C pinmux/reset for
-   OLED (the same resources Sio.asl manipulates for Lite, but NOT gated on
-   SWITCH_LITE_SIO). UART-B also needs its clock/pinmux enabled for the right rail.
-2. Detect: L4T joycon-serdev uses detect-gpios/detect-en-gpios. The current DSDT
-   UAR2 has no detect GPIO; this proposal does not add one. swrail v1 detects
-   hotplug by UART liveness/timeout only. A hardware detect GPIO should be added
-   later if reliable unplug detection is required.
-3. Verify ACPI HID uniqueness: SWOA0E01 is currently a phantom (CM_PROB_PHANTOM)
-   and is not in the current DSDT. If another table owns it, rename this node's
-   _HID and update swrail.inf accordingly.
-
-Proposed hunk (Dsdt.asl, after the existing UAR2 device):
-
---- a/repos/winx/AcpiTables/Dsdt/Dsdt.asl
-+++ b/repos/winx/AcpiTables/Dsdt/Dsdt.asl
+--- a/AcpiTables/Dsdt/Dsdt.asl
++++ b/AcpiTables/Dsdt/Dsdt.asl
 @@
          // UART 2: Right Joy-Con
          Device (UAR2)
          {
 @@
+             Method (_STA, 0, NotSerialized)
+             {
+-                // AArch64: UART B is not clocked; Windows ARM64 has an inbox driver for NVDA0100
+-                // and touching it raised an SError. Hidden from the OS.
+-                Return (Zero)
++                // UART-B clock is enabled by the swrail UEFI patch; swrail binds NVDA0100.
++                Return (0x0F)
              }
          }
  
-+        // UART 3: Left Joy-Con rail (OLED, non-SIO UART). Right rail is UAR2 above.
-+        // 0x70006200 = UART-C; IRQ 78 matches the Lite Sio.asl resource; detect GPIO
-+        // is NOT included yet (swrail v1 uses UART liveness). UEFI must configure
-+        // UART-C clock/pinmux; see Sio.asl for the Tegra210 CAR/pinmux pattern.
++        // UART 3: Left Joy-Con rail (OLED). UART-C 0x70006200, IRQ 78, GPIO 171.
++        // New HID SWOA0E01 (do NOT reuse Lite SWOA0902). SPWR sets UART-C clock/pinmux
++        // from Sio.asl; swrail calls SPWR(1) before UART init.
 +        Device (UAR3)
 +        {
-+            Method (_HID, 0, NotSerialized)
-+            {
-+                Return ("SWOA0E01")
-+            }
-+
++            Name (_HID, "SWOA0E01")
 +            Name (_UID, 2)
-+            Method (_CRS, 0, NotSerialized)
-+            {
-+                Return (CRS3 (0x70006200, 0x40, 78, 0x09, 0x02))
++            Name (_DEP, Package () { \_SB.GPI0 })
++            Name (_CRS, ResourceTemplate () {
++                Memory32Fixed (ReadWrite, 0x70006200, 0x40)
++                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 78 }
++                // Detect/home placeholder (Lite Sio.asl GPIO 171); confirm OLED rail pin.
++                GpioIo (Exclusive, PullUp, 0, 0, IoRestrictionInputOnly, "\\_SB.GPI0", 0, ResourceConsumer, , ) { 171 }
++            })
++
++            OperationRegion (SCAR, SystemMemory, 0x60006000, 0x448)
++            Field (SCAR, DWordAcc, NoLock, WriteAsZeros) {
++                Offset (0x008), HRST, 32, Offset (0x014), HCLK, 32,
++                Offset (0x1A0), USRC, 32,
++                Offset (0x308), HRSE, 32, HRCL, 32,
++                Offset (0x328), HCSE, 32, HCCL, 32,
++                Offset (0x358), VRST, 32, Offset (0x360), VCLK, 32,
++                Offset (0x3F0), ESRC, 32,
++                Offset (0x430), VRSE, 32, VRCL, 32,
++                Offset (0x440), VCSE, 32, VCCL, 32
++            }
++            OperationRegion (SCLK, SystemMemory, 0x7000E5A8, 4)
++            Field (SCLK, DWordAcc, Lock, Preserve) { , 10, CKEN, 1, , 3, CKMX, 2 }
++            OperationRegion (SMUX, SystemMemory, 0x70003000, 0x21C)
++            Field (SMUX, DWordAcc, NoLock, Preserve) {
++                Offset (0x104), UTXP, 32, URXP, 32, URTS, 32, UCTS, 32,
++                Offset (0x208), HOMP, 32, Offset (0x218), MCLK, 32
++            }
++            OperationRegion (SGIO, SystemMemory, 0x6000D000, 0x7A4)
++            Field (SGIO, DWordAcc, NoLock, WriteAsZeros) {
++                Offset (0x08C), DCNF, 32, Offset (0x584), VCNF, 32
 +            }
 +
-+            Method (_STA, 0, NotSerialized)
++            Method (SPWR, 1, Serialized)
 +            {
-+                Return (0x0F)
++                If (Arg0 == Zero) {
++                    CKEN = Zero
++                    Return (One)
++                }
++                If (Arg0 != One) { Return (Zero) }
++
++                // UART-C pinmux: TX/RX/RTS/CTS (UART3_TX_PD1/RX_PD2). No Lite SIO boot.
++                VCNF = 0x8000
++                UTXP = Zero
++                URXP = 0x50
++                URTS = Zero
++                UCTS = 0x58
++
++                // PLLP / 102 supplies 4 MHz on CLK_OUT_2. UART-C runs at 16 MHz (Sio.asl).
++                VRSE = 0x02000000
++                VCCL = 0x02000000
++                ESRC = 0x400000CA
++                VCSE = 0x02000000
++                Stall (2)
++                VRCL = 0x02000000
++                CKMX = 3
++                CKEN = One
++                HRSE = 0x00800000
++                HCCL = 0x00800000
++                USRC = 0x01000031
++                HCSE = 0x00800000
++                Stall (2)
++                HRCL = 0x00800000
++                If ((HRST & 0x00800000) || (VRST & 0x02000000) ||
++                    !(HCLK & 0x00800000) || !(VCLK & 0x02000000)) { Return (Zero) }
++                Return (One)
 +            }
 +        }
 +
          // SD Host Controller: removable microSD slot (SDMMC1)
          // Base/length/IRQ verified against Include/Device/NvAddressMap.h
-         // (TEGRA_SDMMC1_BASE) and public Tegra210 device-tree sources.
 
-Notes for applying:
-- Do not reuse SWOA0902/switchsio for OLED left: switchsio's SIO framing does not
-  match the non-SIO rail protocol and it is a Lite driver (mouse/keyboard/OSK).
-- The current swrail.c maps UART base from _CRS and sets UART-B divisor 3
-  (48 MHz / 16 / 1 Mbps) and UART-C divisor 1 (16 MHz / 16 / 1 Mbps). If UEFI
-  changes the UART clock rate, update EnterD0's divisor.
-- swrail currently stays at the low 1 Mbps rate; L4T later switches Joy-Con to
-  3 Mbps (0x20 handshake + host baud change). That is intentionally deferred.
-
+Notes:
+- The UAR2 _STA hunk above is against the WinX tree, which already has 0x0F; in
+  windows-switch's nintendoswitchpkg-...wifi-win11only.patch, UAR2 is present with
+  _STA=0. Remove that hide or add a later patch that sets 0x0F.
+- UART-B clock enable is deliberately NOT in SPWR here (UART-B CAR/pinmux sequence is
+  not the UART-C one). It is in patches/swrail-uefi-uart.patch. If ACPI is preferred for
+  UART-B too, add a second SPWR with CAR UARTB clock + SMUX PG0/PG1; verify the source
+  rate against swrail's divisor 3 (48 MHz/16/1 Mbps) assumption.
+- ACPI/UEFI has not been compiled in this session. Validate with iasl/EDK2 and compare
+  AML opcodes (WOA-ACPI-NOTES warns about ACPI 6.x opcodes) before flashing.

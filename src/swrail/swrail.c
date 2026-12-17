@@ -13,6 +13,7 @@
 #include <ntddk.h>
 #include <ntstrsafe.h>
 #include <wdf.h>
+#include <acpiioct.h>
 #include <vhf.h>
 #include "sio_protocol.h"
 
@@ -166,6 +167,30 @@ static VOID TracePhase(SWRAIL_DEVICE *D, ULONG Phase)
         (VOID)WdfRegistryAssignULong(Key, &Name, Phase);
         WdfRegistryClose(Key);
     }
+}
+
+/* Optional ACPI SPWR(0/1) on the rail device. Left UART-C (SWOA0E01) uses it for
+ * CAR/SMUX/SGIO clock+pinmux; UAR2 (right) may not define SPWR, in which case the
+ * UEFI patch is responsible and this call is ignored. */
+static VOID RailPower(SWRAIL_DEVICE *D, ULONG On)
+{
+    ACPI_EVAL_INPUT_BUFFER_SIMPLE_INTEGER Input;
+    ACPI_EVAL_OUTPUT_BUFFER Reply;
+    WDF_MEMORY_DESCRIPTOR In, Out;
+    WDF_REQUEST_SEND_OPTIONS Options;
+    ULONG_PTR Bytes = 0;
+    RtlZeroMemory(&Input, sizeof(Input));
+    RtlZeroMemory(&Reply, sizeof(Reply));
+    Input.Signature = ACPI_EVAL_INPUT_BUFFER_SIMPLE_INTEGER_SIGNATURE;
+    RtlCopyMemory(Input.MethodName, "SPWR", 4);
+    Input.IntegerArgument = On;
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&In, &Input, sizeof(Input));
+    WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&Out, &Reply, sizeof(Reply));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&Options, WDF_REQUEST_SEND_OPTION_TIMEOUT |
+                                  WDF_REQUEST_SEND_OPTION_IGNORE_TARGET_STATE);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(&Options, WDF_REL_TIMEOUT_IN_MS(1500));
+    (VOID)WdfIoTargetSendIoctlSynchronously(WdfDeviceGetIoTarget(D->Device), NULL,
+        IOCTL_ACPI_EVAL_METHOD, &In, &Out, &Options, &Bytes);
 }
 
 static VOID UartWrite(SWRAIL_DEVICE *D, const UCHAR *Data, ULONG Len)
@@ -639,6 +664,7 @@ static NTSTATUS EnterD0(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Previous)
     SWRAIL_DEVICE *D = SwRailDevice(Device);
     UNREFERENCED_PARAMETER(Previous);
     D->Powered = FALSE;
+    RailPower(D, 1);
     /* 1 Mbps low-rate detection baud; UART-B (48 MHz) needs divisor 3, UART-C (16 MHz) 1. */
     {
         UCHAR dll = D->IsRight ? 3 : 1;
@@ -685,6 +711,7 @@ static NTSTATUS ExitD0(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Target)
     SWRAIL_DEVICE *D = SwRailDevice(Device);
     UNREFERENCED_PARAMETER(Target);
     D->Powered = FALSE;
+    RailPower(D, 0);
     return STATUS_SUCCESS;
 }
 

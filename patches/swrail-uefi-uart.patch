@@ -1,0 +1,62 @@
+Subject: swrail: enable UART-B/UART-C clocks in UEFI (ClockManagementDxe) - PROPOSAL
+From: l4t-controller
+Date: 2026-12-18
+
+NOT APPLIED / NOT BUILT. OLED UEFI project: repos/windows-switch (uefi/build.sh ->
+Docker -> EDK2 edk2-stable202102 -> upstream NintendoSwitchPkg + patches/*.patch).
+The Lite reference tree repos/winx has the same ClockManagementDxe/PinMuxDxe design
+and is what the paths below match. Apply to the matching files in the OLED
+NintendoSwitchPkg (or drop into dl/patches as a nintendoswitchpkg-* patch; it must be
+applied AFTER the wifi-win11only patch so UAR2 is visible; see swrail-acpi-left.patch).
+
+Why:
+- In windows-switch's nintendoswitchpkg-...wifi-win11only.patch, UAR2 says:
+    "AArch64: UART B is not clocked; Windows ARM64 has an inbox driver for NVDA0100
+     and touching it raised an SError. Hidden from the OS."
+  UART-B clock must be enabled before any driver touches 0x70006040.
+- WinX PinMuxDxe's board table (Include/Device/PinMux.h) already has UART2
+  (PG0/PG1, UARTB) and UART3 (PD1/PD2, UARTC) pinmux rows. Check the OLED package's
+  PinMux.h; if UART3 rows are missing, add the UART3 four rows from WinX.
+- ClockManagementDxe exposes EnableUart(DeviceIndex) -> clock_enable_uart(), where
+  _clock_uart[] is: 0=UART A, 1=UART B, 2=UART C, 3=UART D. WinX enables UART-A/D for
+  debug/BT elsewhere; UART-B/C are not enabled by the rail path.
+
+Proposed hunk (ClockManagementDxe/ClockManagement.c):
+--- a/Drivers/ClockManagementDxe/ClockManagement.c
++++ b/Drivers/ClockManagementDxe/ClockManagement.c
+@@
+     UbInitialize();
+ 
++    /*
++     * swrail: bring up the Joy-Con rail UARTs before ExitBootServices so the
++     * Windows swrail driver never touches an unclocked UART (UAR2 SError).
++     * _clock_uart: 1=UART B (right, 0x70006040), 2=UART C (left, 0x70006200).
++     * Pinmux UART2/UART3 rows are already in PinMuxDxe's board table.
++     * NOTE: divider/baud calibration still has to be matched to swrail's
++     * divisor assumption (UART-B 48 MHz -> DLL 3 for 1 Mbps; UART-C 16 MHz ->
++     * DLL 1). Verify on hardware; ACPI SPWR for UART-C is in swrail-acpi-left.
++     */
++    clock_enable_uart(1);
++    clock_enable_uart(2);
++
+     Status = gBS->InstallMultipleProtocolInterfaces(
+         &ProtoHandle,
+         &gTegra210ClockManagementProtocolGuid,
+
+Optional UART3 pinmux rows if the OLED PinMux.h lacks them (WinX Include/Device/PinMux.h
+already has them; UART2 rows are at 121-125 in WinX):
++    PINCFG(UART3_TX_PD1,         UARTC,      NORMAL, NORMAL,   OUTPUT,  DISABLE, DEFAULT),
++    PINCFG(UART3_RX_PD2,         UARTC,      UP,     NORMAL,   INPUT,   DISABLE, DEFAULT),
++    PINCFG(UART3_RTS_PD3,        UARTC,      NORMAL, NORMAL,   OUTPUT,  DISABLE, DEFAULT),
++    PINCFG(UART3_CTS_PD4,        UARTC,      UP,     NORMAL,   INPUT,   DISABLE, DEFAULT),
+
+Notes:
+- clock_enable_uart() uses legacy_clock_enable(): resets, enables clock, writes
+  CLK_SOURCE_UARTB/C with div=0/source=0 (PLLP), deasserts reset. If the resulting
+  UART clock is not 48 MHz (B) / 16 MHz (C), adjust either the CLK_SOURCE value or
+  swrail EnterD0's divisor (currently right=3, left=1 at 1 Mbps).
+- Detect: no OLED rail detect GPIO mapping was found yet. L4T uses detect-gpios;
+  WinX PinMux.h has no Joy-Con detect rows. swrail v1 uses UART liveness. Add the
+  detect pin to PinMux/GPIO + ACPI _CRS once confirmed from L4T DTS/hardware.
+- Not compiled/tested: no Docker/EDK2/UEFI build was run here. Validate by building
+  the firmware, checking UAR2 is no longer hidden and RailPhase reaches READY.
