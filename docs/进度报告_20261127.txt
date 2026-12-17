@@ -1,0 +1,142 @@
+Switch OLED / Windows 11 ARM64 GPU 驱动移植 —— 进度报告
+生成时间：2026/11/27 19:45:08
+
+============================================================
+一、总体结论
+============================================================
+
+GPU 内核驱动已能完整启动并长期存活（今天之前是"一启动就整机挂死"）。
+显示链路已建立到"OS 要求开屏 + 激活"这一步，我们的驱动全部正确响应。
+当前唯一阻塞：dxgkrnl 不加载用户态驱动（UMD），因此没有渲染内容，
+面板停在接管前的最后一帧（冻结画面，非黑屏）。
+
+三步目标完成度：
+  第一步 GPU 设备正常启动 ......... 100%
+  第二步 显示路径建立 ............. 95%
+  第三步 桌面实时显示 ............. 30%
+
+============================================================
+二、今天的里程碑（按时间）
+============================================================
+
+1) 合并上游大规模更新
+   83 个文件、+12052 行（GM20B 故障 ISR、MMIO 屏障、电源轨所有权）
+   随后又合并上游 74638ab（"answer panel and adapter queries across startup"）
+   再合并 976da83d（SwBatt 桥接协议兼容）
+
+2) 定位并解决"整机挂死"
+   现象：StartDevice 卡死，无蓝屏、无日志
+   原因：IoRegisterPlugPlayNotification(EventCategoryTargetDeviceChange)
+         在 Switch 的 SwBatt 设备上永不返回
+   处理：先本地跳过；上游随后的 SwBatt 兼容补丁从根上解决
+
+3) 与上游配合修复桥接协议不匹配
+   现象：PMIC 第一条查询返回 0xC0000022（拒绝访问），设备报 43
+   证据：step.log 记录 4641:3221225506
+   修复：上游按"已打开桥设备的服务名 + 实际协议回复"选择请求格式
+   结果：4631:0 / 4632:0 / 4633:0 全部成功，464/466/467 依次通过
+
+4) 去掉 UMD 的 VC++ 运行库依赖
+   现象：UMD 导入 MSVCP140.dll / VCRUNTIME140.dll，卡上不存在
+   处理：meson 改 -Db_vscrt=mt（静态 CRT），重新编译
+   结果：导入表只剩系统 DLL
+
+5) 建立"先取证再部署"流程
+   SwBatt 每次开机会覆盖 C:\swagent\bat.txt，现在部署前自动保存：
+   bat.txt、step.log、seq.log、pmic.log、switch3.txt
+
+6) 显示路径诊断到参数级
+   4836:1   PathCount = 1        OS 要求一条路径
+   4837:0   VidPnTargetId = 0    目标 ID 正确
+   4838:1   Input.Active = TRUE  要求激活
+   4839:1   Visible = TRUE       要求开屏
+   缺失：4834 UpdateActiveVidPnPresentPath、4840 SetVidPnSourceAddress
+   结论：OS 已尽力，缺的是"谁把内容画进去"
+
+============================================================
+三、当前交付物
+============================================================
+
+代码：
+  分支 oled-bringup-wip（相对上游 29707703 有 55 文件 / +5183 行）
+  备份补丁 H:\switch-woa\backup\our-changes-vs-upstream.patch（6428 行）
+  分支打包 H:\switch-woa\backup\oled-bringup-wip.bundle（582 MB）
+
+驱动：
+  KMD   tegragpuw1.sys   316,792 字节
+        SHA-256 a320c0400900ff1b2f824f16e0eb48a614f932ce9c277e09f26b104f330857fc
+  SwBatt swbatt.sys       50,656 字节（原版，未替换）
+        SHA-256 d846e6e72d2bf1e8beff36ef0cf56745c872015beb699570a3ebec9a9aaf1bf6
+  UMD   TegraGpuD3DVk.dll 1,746,808 字节（静态 CRT + DllMain 探针）
+  ICD   libvulkan_nouveau.dll 20.4 MB（已注册到 Khronos\Vulkan\Drivers）
+
+证据（H:\switch-woa\evidence\）：
+  step.log 各轮快照、seq.log、pmic.log（475 KB）、bat.txt、devices.txt、
+  battery64.html、gpulog.txt、dxdiag.txt
+
+源码包（已给上游）：
+  H:\switch-woa\pack\switch-woa-gpu-src-20261127.zip（1.06 MB）
+
+============================================================
+四、日志编号对照表（供上游阅读）
+============================================================
+
+  42      AddDevice
+  44      进入 StartDevice
+  460     TgGpuOpenPlatform 入口
+  4601/4602  打开/完成打开桥接设备
+  461     OpenPlatform 返回
+  462     PMIC 预检开始
+  463     PMIC 预检返回
+  4631:<码>  OpenPlatform 的 NTSTATUS
+  4632:<码>  PMIC 预检的 NTSTATUS
+  4633:<码>  固件加载的 NTSTATUS
+  464     进入固件加载
+  465     固件加载完成
+  466/467 GPU 硬件启动 进/出
+  480/481 StopDevice / RemoveDevice
+  499     启动许可拒绝
+  4820/4821 IsSupportedVidPn 进/出
+  4822    CommitVidPn 入口
+  4824/4825 EnumVidPnCofuncModality 进/出
+  4830    SetTimingsFromVidPn 入口
+  4832/4833 SetVidPnSourceVisibility 进/出
+  4836:<值> SetTimings 的 PathCount
+  4837:<值> 目标 ID
+  4838:<值> Input.Active
+  4839:<值> Visible
+  4840    SetVidPnSourceAddress（第一帧提交，尚未出现）
+  4858/4859 QueryInterface 进/出
+  810/8100/8214 空闲轮询抓到的总线故障位
+
+============================================================
+五、下一步（按优先级）
+============================================================
+
+1) 让驱动赶在 DWM 之前启动（已部署，待实机验证）
+   Start=3 + ArmStart=1（一次性许可）
+   目的：DWM 启动时能看到我们的适配器，从而加载 UMD
+   安全网：许可在 StartDevice 第一行消费并刷盘，挂了下次开机自动拒绝启动
+
+2) 若 UMD 仍不加载
+   用 DllMain 探针 + dwm 模块列表（PID + 完整路径）判定：
+   - 无 dllmain:attach  → dxgkrnl 未加载 DLL，需检查安装方式（INF 正式安装）
+   - 有 dllmain:attach  → DLL 已加载但 DDI 未调用，需检查适配器能力上报
+
+3) 一旦出现 4840
+   说明第一帧提交成功，桌面开始实时刷新
+   随后关注：帧率、撕裂、DC 欠载、总线故障位（810/8214）是否消失
+
+4) 长期项
+   - 上游的 fault ISR 已在，但 810/8214 仍高频出现，需查故障源
+   - 714 次故障记录 + 数千条 7001/7100 记录，说明存在高频重试
+   - 建议向上游反馈：IoRegisterPlugPlayNotification 在旧 SwBatt 上的阻塞问题
+
+============================================================
+六、给上游的一句话总结
+============================================================
+
+SwBatt 兼容补丁在 OLED 上验证有效：OpenPlatform、PMIC 预检、固件加载
+三段全部返回 0，设备不再报 43。显示侧 OS 已要求"激活 + 可见"，
+我们的驱动也正确响应；目前只差 dxgkrnl 加载 UMD 后产生第一帧，
+正在用"开机即启动 + DllMain 探针 + dwm 模块列表"定位这一环。

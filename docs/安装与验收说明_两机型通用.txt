@@ -1,0 +1,131 @@
+Switch OLED / Lite · Windows 11 ARM64
+tgd3d 显卡驱动套件 · 安装与验收说明（一份通用）
+
+适用：Switch OLED (HEG-001 / Aula) 与 Switch Lite (HDH-001)
+更新：2026-11-28
+
+======================================================================
+一、套件组成
+======================================================================
+
+  KMD   tegragpuw1.sys        内核显示小端口（WDDM 2.6）
+  UMD   TegraGpuD3DVk.dll     用户态 D3D 驱动（tgd3d），静态 CRT
+  ICD   libvulkan_nouveau.dll NVK Vulkan 驱动
+  桥    见下方"板级差异"
+
+部署位置（两者都必须放）：
+
+  C:\Windows\System32\drivers\tegragpuw1.sys
+  C:\Windows\System32\TegraGpuD3DVk.dll
+  C:\Windows\System32\libvulkan_nouveau.dll
+
+  UMD 与 ICD 还必须放在驱动包的 DriverStore 目录里，
+  因为 INF 的 UmdRegistration 会把 UserModeDriverName 指向那里：
+  C:\Windows\System32\DriverStore\FileRepository\
+    tegragpurender.inf_arm64_<hash>\tegragpuno3d.dll
+    tegragpurender.inf_arm64_<hash>\libvulkan_nouveau.dll
+  （tgd3d 按自身模块目录查找 ICD，路径不对会报 vk-load 0 / 错误 126）
+
+======================================================================
+二、板级差异（同页对照）
+======================================================================
+
+  项目            Switch Lite (HDH-001)      Switch OLED (HEG-001)
+  ------------    ------------------------   ---------------------------
+  电源桥驱动      SwitchFan（自带完整协议）  SwBatt（参考版 + 补丁 02）
+  桥设备名        \Device\SwitchBacklight   同左
+  面板            内置面板，固定时序           内置面板，需 boot_visible
+  启动许可        AllowDesktopStart +         同左 + ArmStart 前置检查
+                  TgGpuBootTest<ver>.bin
+  已知差异        —                            boot_visible 交接、
+                                              SystemProcess CPU_VIRTUAL 分页
+
+说明：
+  · SwitchFan 实现 CLAIM_RAIL / RELEASE_RAIL 与令牌交接，KMD 走新协议。
+  · SwBatt 参考版缺这套协议，需要补丁 02 才有令牌；未打补丁时 KMD
+    自动走旧协议（只做 M1 使能/电压直写）。
+  · OLED 移植版在 native 许可之前还有一道 ArmStart 检查，见第三节。
+
+======================================================================
+三、一次性启动许可（关键，写错就报 Code 43）
+======================================================================
+
+native 构建的 StartDevice 依次检查：
+
+  1) HKLM\SYSTEM\CurrentControlSet\Services\tegragpurender\Parameters
+       ArmStart (DWORD) == 1          ← 失败返回 STATUS_DEVICE_NOT_READY
+  2) HKLM\SYSTEM\CurrentControlSet\Services\tegragpurender\
+       AllowNativeBoot   必须不存在   ← 存在会跳过第 3 步并永久放行
+       AllowDesktopStart 必须存在
+  3) %SystemRoot%\System32\drivers\TgGpuBootTest201.bin
+       恰好 4096 字节，首 DWORD == 1
+       通过后驱动把该 DWORD 写 0 并刷盘（真正一次性）
+
+推荐做法：第 2、3 步准备一次即可，第 1 步的 ArmStart 与第 3 步文件
+一起重置，形成"每次测试只放行一次"的安全机制。
+挂死后下次开机会自动拒绝启动，不会被锁死在开机阶段。
+
+======================================================================
+四、安装步骤
+======================================================================
+
+  1. 停用现有显示驱动（如有），记录原文件备份
+  2. 复制 KMD / UMD / ICD 到第二节列出的全部位置
+  3. 按第三节设置一次性许可
+  4. 服务启动类型设为 3（按需），由 PnP 在枚举到设备时启动
+  5. 重启
+
+======================================================================
+五、验收标准
+======================================================================
+
+  A. 驱动加载
+     · 设备管理器 → 显示适配器 → "Tegra X1 (GM20B)"，状态 Code 0
+     · 驱动记录的 8750:0 / 8751:1 / 8752:3
+       （PagingOnly=0、身份就绪、LUID_VALID|NATIVE_SUBMIT）
+
+  B. UMD 加载
+     · umd.log 出现：
+         adapter-flags 3 3
+         vk-load 1 0
+         vk-instance 0 1
+         vk-enum 1 1
+         vk-pdev 1 1
+         vk-open:end 0 0
+         create-device:enter
+     · 进程模块里能看到 TegraGpuD3DVk.dll
+
+  C. 实载哈希
+     · 记录 KMD / UMD / ICD 的完整 SHA-256 与文件大小
+     · 必须与实际加载路径上的文件一致，而不是"我拷进去的那份"
+
+  D. 整卡 TDR（当前版本待验证）
+     · 同一次超时中 ResetFromTimeout 与 RestartFromTimeout 都成功返回
+     · 恢复后能重建 D3D11 设备并完成一笔 GPU 拷贝、读回结果正确
+     · 未触发 TDR 时记为"负载通过、TDR 待验证"
+
+======================================================================
+六、失败回退
+======================================================================
+
+  1. 恢复 KMD 原文件（保留 .orig 备份）
+  2. 服务 Start 改回 4（禁用）
+  3. 删除 AllowDesktopStart 子键与 TgGpuBootTest201.bin
+  4. 重启；确认系统正常启动后再做下一步排查
+
+注意：不要把 Start 停在 3 而不清理许可——那样下次开机会尝试启动
+      驱动，若它挂死，会表现为"卡在 Windows 标志"。
+
+======================================================================
+七、常见错误对照
+======================================================================
+
+  Code 32  → 服务被禁用（Start=4），属正常收尾状态
+  Code 43  → StartDevice 在许可或平台启动阶段失败
+             看 step.log：44 → 499 表示许可拒绝
+                         44 → 481 表示入口即失败
+  vk-load 0 / 126 → ICD 不在 UMD 同目录
+  vk-open:end 0x887A0004 → 适配器 flags 缺 NATIVE_SUBMIT（构建参数）
+  VIDEO_TDR_FAILURE → 进入 TDR 但恢复失败，需看 4950~4957 追踪
+  VIDEO_MEMORY_MANAGEMENT_INTERNAL (0x10E/0x8)
+                   → 分割 DMA 缓冲区的无效引用，见分页追踪 4911~4914

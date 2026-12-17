@@ -1,0 +1,186 @@
+# 未解决问题汇总（给上游）
+
+OLED (HEG-001) 实机，2026-11-28 13:10。所有结论都附实机证据与追踪编号。
+
+---
+
+## 一、当前状态：能起来，但 GPU 从不出活
+
+  已确认成功（同轮、有日志）：
+    KMD 启动      44 → 460 → 4631:0 → 461 → 462 → 4632:0 → 463 → 464 → 4633:0 → 465 → 466 → 467
+    适配器能力    8750:0（PagingOnly=FALSE）/ 8751:1 / 8752:3（LUID_VALID|NATIVE_SUBMIT）
+    适配器枚举    adapter 0 = 00000000:000043a2 flags=0 Tegra X1 (GM20B)
+    应用级建卡    createdevice 00000000  feature=b000（FL 11_0）
+    UMD 加载      dwm.exe 模块列表含 tegragpuno3d.dll 与 libvulkan_nouveau.dll
+    KMT 槽位      slot 0..3 全部解析到我们的 UMD，返回码 0，wddm 2600
+    Vulkan 打开   vk-load 1 0 / vk-instance 0 1 / vk-enum 1 1 / vk-pdev 1 1 / vk-open:end 0 0
+
+  但从头到尾没有一次显存操作：
+    CreateAllocation      x0
+    SubmitCommandVirtual  x0
+
+  → DWM 拿不到 GPU 工作，退回 WARP 软件合成。表现为：只有壁纸 → 闪黑 → 图标慢慢出来。
+
+---
+
+## 二、未解决问题 1：页表更新被拒，并直接引发 0x10E
+
+  实机记录（一次性诊断，4980~4985）：
+
+    4980:11     Operation = UPDATE_PAGE_TABLE
+    4981:1      PageTableLevel = 1
+    4982:0      hAllocation = NULL
+    4983:2      UpdateMode = GPU_PHYSICAL
+    4984:1      NumPageTableEntries = 1
+    4985:0      handle = 0
+    → 4913:0xC00000BB = STATUS_NOT_SUPPORTED
+
+  紧随其后的蓝屏：
+    VIDEO_MEMORY_MANAGEMENT_INTERNAL (0x10E)
+    Arg1 = 0x0B
+    Arg3 = 0xFFFFFFFFC00000BB   ← 正是我们返回的状态码
+
+  已知 upstream 已说明：
+    · paging_dispatch.c 的 `if (u->PageTableLevel)` 在 `if (u->hAllocation)` 内，
+      只有句柄非空且层级非零才返回 NOT_SUPPORTED；
+    · paging.c 已实现两级（1 级用 tg_gpu_pde_small() 编 PDE）。
+    我们已核对，确认属实——此前的"只支持 0 级"判断是误读。
+
+  因此这个 NOT_SUPPORTED 来自 paging.c 内部，候选分支（已全部打上标记）：
+    1  PTE/PDE 属性不支持（ReadOnly / PageTablePageSize != 4KB / Zero / NoExecute …）
+    2  Level==1 且 Pte->Segment == 0（段 0 不能保证 128 KiB 连续）
+    3  Use64KBPages / Reserved / pPageTableEntries64KB
+    4  DriverProtection 的 kind 组合不支持
+    5  Target->CpuMappingUncached 为假
+
+  下一轮会输出 4986（命中编号）与 4987（DriverProtection）。
+
+  请确认：hAllocation 为空、PageTableLevel 为 1、UpdateMode 为 GPU_PHYSICAL、
+  单个条目的这种请求，在你们的实现里应当走哪条路径？特别是段 0 的 PDE 是否必须支持？
+
+---
+
+## 三、未解决问题 2：TDR 回调全部成功，但恢复后没有任何提交
+
+  多轮日志：
+
+    4950 / 4956:2 / 4951:0      ResetFromTimeout 进入、状态=2、返回成功
+    4952 / 4953:0               RestartFromTimeout 进入、返回成功
+    4960:0 4961:0 4962:0        平台预检、固件加载、后端重启 全部成功
+    4963:0 4964:0               Worker.Failure、Queue.Failure 均为 0
+    4971 持续增长               工作线程在恢复后仍然活着
+
+    但 4920（SubmitCommandVirtual）依然为 0。
+
+  另有一次，8 次 TDR 之后：
+    4953:3221225628 = 0xC000009C = STATUS_DEVICE_DATA_ERROR
+    蓝屏参数 3 也是 0xC000009C，随即 0x116 VIDEO_TDR_FAILURE
+
+  请确认：
+    · 该 0xC000009C 是否就是 adapter_reset.c 里 had_fault 分支的返回值？
+      若是，清除 fault 锁存的正确位置在哪？
+    · RestartFromTimeout 成功返回时，队列是否已经可以接受新提交？
+
+---
+
+## 四、未解决问题 3：DWM 建了设备却从不请求资源（新的观测量）
+
+  已排除：
+    · 格式支持：R8G8B8A8_UNORM(28)、_SRGB(29)、B8G8R8X8_UNORM_SRGB(90) 均返回 7
+      （采样|渲染目标|可混合）；87/B8G8R8A8_UNORM 本轮未被查询。
+      早期"BGRA8 缺渲染目标"的判断基于格式编号 22，而 22 是 R11G11B10_FLOAT，
+      该结论已作废。
+    · 适配器被拒、功能级别、UMD 注册、ICD 位置：均已排除（见第一节）。
+
+  正在测：
+    已在 UMD 里加入 DDI 到达计数（每个 id 记前 8 次）：
+      ddi 1 = CreateResource
+      ddi 3 = CreateRenderTargetView
+      ddi 4 = Present
+    下一轮据此判断运行时到底停在哪一步。
+
+---
+
+## 五、已排除但值得记录的坑
+
+  1. 一次性启动许可有两道：
+       Parameters\ArmStart == 1
+       AllowDesktopStart 子键 + TgGpuBootTest201.bin（4096 字节，首 DWORD=1）
+       AllowNativeBoot 必须不存在。
+     只配第二道时，StartDevice 在入口就失败，设备报 Code 43，
+     step.log 只有 42 → 44 → 481。
+
+  2. ICD 必须与 UMD 同目录：
+     tgd3d 按自身模块目录查找 libvulkan_nouveau.dll。
+     UMD 实际从 DriverStore 加载，ICD 若只在 System32，vk-load 返回 0、GetLastError=126。
+
+  3. 这台机器原先没有任何自动启动入口：
+     没有计划任务、没有 Run 键、没有启动文件夹快捷方式，
+     w64.cmd 一直是手动执行。已补：C:\swagent\autorun.cmd +
+     HKLM\...\CurrentVersion\Run\SwAgent。
+
+  4. 页面文件配置为无效值 ?:\pagefile.sys，导致内核转储写不出来
+     （完整转储卡在 0%，小转储直接不生成）。已修正为 C:\pagefile.sys 1024 4096。
+
+---
+
+## 六、与 DanilKhmyrov 记录的对照（我们参考过，仍有价值）
+
+  · 他记录：登录后约 4 分钟才启动 StartDevice 会在 TgGpuCreateTableSegment 失败（0xC0000017），
+    1~2 分钟内启动总是成功。这可能解释我们偶发的 Code 43。
+  · 他记录：挂死会在 DWM 提交 4 帧、Explorer 建第二个设备、两者同时提交之后约 2.5 秒发生；
+    绕法是切换期间挂起 explorer / StartMenuExperienceHost / SearchHost / TextInputHost / Widgets，
+    让 DWM 独占 GPU 约 10 秒，5/5 成功。
+  · 我们试过该绕法一轮，但那一轮在分页路径上先返回了 NOT_SUPPORTED，绕法本身尚未验证。
+
+---
+
+## 七、下一轮的完整观测清单（一次开机即可全部拿到）
+
+  KMD 侧：
+    step.log  44 / 467 / 8752 / 4900 / 4920 / 4950~4953 / 4960~4964
+              4980~4987（拒绝分支、层级、句柄、UpdateMode、命中点、DriverProtection）
+  UMD 侧：
+    umd.log   create-device:init/ok/fail（含 PID）
+              format-probe / format-feat
+              ddi 1 / 3 / 4（CreateResource / CreateRTV / Present 到达计数）
+  系统侧：
+    monitor.txt  设备问题码、服务状态、dwm.exe 模块列表、日志尾部（每 15 秒）
+
+---
+
+## 八、同轮加载的二进制（完整 SHA-256）
+
+  KMD   tegragpuw1.sys                   319,352
+        16182a57d22b59c90ae448dd9bda69ce93fe67192c48cb76af37fe4f83e7f15b
+        （--display --native-test-version 201，含全部追踪打点）
+
+  UMD   tegragpuno3d.dll               1,747,832
+        ed89956164e9ccbf61eb0ce9627b28d1c7d8d5c517611245f6a56db424d2db82
+        （静态 CRT；同时位于 System32\TegraGpuD3DVk.dll 与 DriverStore 的
+          tegragpurender.inf_arm64_95b503119f8548a4 目录）
+
+  ICD   libvulkan_nouveau.dll         20,441,088
+        45c9c5b0abe32a90fac86a137f515d3144bcae119c233dea00f9c7004b08cc66
+        （与 UMD 同目录）
+
+  SwBatt swbatt.sys                     66,936
+        503703a61c7a5d370185607fb06f09def3738930c78f0b0f674ddd1f44077458
+
+---
+
+## 九、请上游确认的四件事
+
+  Q1  无关联分配（hAllocation=NULL）、PageTableLevel=1、单条目的页表更新，
+      在你们实现里走哪条路径？段 0 的 PDE 是否必须支持？
+      （我们这边它返回 STATUS_NOT_SUPPORTED，并直接导致 0x10E，Arg3=0xC00000BB）
+
+  Q2  RestartFromTimeout 返回 STATUS_DEVICE_DATA_ERROR 的判定条件，
+      以及清除 fault 锁存的正确位置。
+
+  Q3  Lite 的 1d7fcf5d75ed 那轮，同轮的 CreateAllocation / SubmitCommandVirtual
+      计数是多少？我们想以它为对照基线，判断"恢复后应有提交"。
+
+  Q4  DWM 建卡成功、格式查询正常，却不请求任何资源——你们是否遇到过？
+      有没有某个 DDI 的返回值会让运行时静默放弃（例如 CreateContext、
+      CheckMultisampleQualityLevels、GetCaps 的某个字段）？

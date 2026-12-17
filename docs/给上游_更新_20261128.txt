@@ -1,0 +1,87 @@
+给上游的更新（2026-11-28 00:30）
+
+======================================================================
+一、今晚最大的进展：UMD 完全打开成功
+======================================================================
+
+修好三处之后，tgd3d 在 GM20B 上完整走通了 Vulkan 打开流程。
+
+修的三处：
+
+1. 构建参数
+   之前的 KMD 用 --display 构建，PagingOnly=TRUE，上报 flags=0x1。
+   UMD 要求 LUID_VALID|NATIVE_SUBMIT(0x3)，因此返回 DXGI_ERROR_UNSUPPORTED。
+   → 改用 --display --native-test-version 201 重建，实机 8752 从 1 变为 3。
+
+2. 一次性许可（两道门）
+   源码实测需要同时满足：
+     Parameters\ArmStart == 1
+     AllowDesktopStart 子键存在（AllowNativeBoot 不存在）
+     TgGpuBootTest201.bin 恰好 4096 字节、首 DWORD == 1
+   之前只配了后两道，ArmStart 缺失 → StartDevice 在入口就返回，设备报 43，
+   step.log 只有 42 → 44 → 481，且许可文件首 DWORD 仍为 1。
+   三道配齐后，step.log 完整出现 44 → 40 → 460 → 4631:0 → … → 467，
+   8750:0 / 8751:1 / 8752:3。
+
+3. ICD 位置
+   tgd3d 按自身模块目录查找 libvulkan_nouveau.dll。
+   UMD 实际从 DriverStore 加载（INF 的 UmdRegistration 指向
+   ...\FileRepository\tegragpurender.inf_arm64_95b503119f8548a4\tegragpuno3d.dll），
+   而该目录里没有 ICD，vk-load 返回 0，GetLastError=126（找不到模块）。
+   → 把 libvulkan_nouveau.dll 复制到该目录后：
+       vk-load    1  0
+       vk-instance 0  1
+       vk-enum     1  1
+       vk-pdev     1  1
+       vk-open:end 0  0      ← 打开成功
+
+======================================================================
+二、随后发生蓝屏（这是新的一层，不是回退）
+======================================================================
+
+  VIDEO_MEMORY_MANAGEMENT_INTERNAL (0x10E)
+  参数1 = 0x8
+  参数2 = 0xFFFFFEE01E5473F8
+  参数3 = 0xFFFFFEEE1C0000B8
+  参数4 = 0xFFFFFA0D8D6D3400
+
+  已保存 MEMORY.DMP（3.8 GB）。
+  用 x64 cdb 能读出 bugcheck 头和 OSPLATFORM_TYPE: arm64，
+  但拿不到 ARM64 的寄存器上下文（GetContextState failed 0xD0000147），
+  所以调用栈分析不了；arm64 版 cdb 无法在 x64 主机上运行。
+
+  判断：UMD 打开设备之后，dxgkrnl 第一次真正在这套驱动上分配显存，
+  视频内存管理器在我们的段/分配实现上发现了不一致。
+
+======================================================================
+三、下一步（已开始）
+======================================================================
+
+给显存管理相关的每个回调加了计数打点，下一次崩溃时 step.log 里最后一个
+编号就是嫌疑点：
+
+  4900  CreateAllocation
+  4901  DestroyAllocation
+  4910  BuildPagingBuffer（4911 附带 Operation）
+  4920  SubmitCommandVirtual
+  4921  SubmitCommand（legacy）
+  4922  Patch（legacy）
+
+另外还在核对：段描述里的 InvalidMemoryRanges / 段大小与
+DXGK_QUERYSEGMENTOUT4 的匹配情况。
+
+======================================================================
+四、需要上游确认
+======================================================================
+
+Q1. 0x10E 且参数1=0x8 在 WDDM 里具体指哪一类不一致？
+    是段描述不符、分配属性冲突，还是分页缓冲区里的无效地址？
+
+Q2. 我们的 scanout 段（TG_GPU_SCANOUT_SEGMENT，16 MB，系统内存）
+    在 native 模式下是否需要额外声明（例如 CommitLimit、
+    SystemMemoryEndAddress 或 InvalidMemoryRanges）？
+    目前描述符只设了 BaseAddress/Size/Flags（CpuVisible、
+    PopulatedFromSystemMemory、LocalBudgetGroup）。
+
+Q3. UMD 一侧是否需要为第一次分配做特殊声明
+    （例如 NVK 期望的 allocation 属性映射）？

@@ -1,0 +1,119 @@
+给上游的更新：OLED TDR 深挖结果与 Danil 经验的对照
+2026-11-28 02:10
+
+======================================================================
+一、本轮新增的硬证据：分页路径返回 STATUS_GRAPHICS_DRIVER_MISMATCH
+======================================================================
+
+在一次 OLED 实机启动中，step.log 的最后一条记录是分页调用的返回码：
+
+  4910     BuildPagingBuffer 进入
+  4911:11  Operation = UPDATE_PAGE_TABLE
+  4912:2   UpdateMode = 2
+  4914:0   hAllocation = 0（无关联分配）
+  4913:3221225659 = 0xC00000BB = STATUS_GRAPHICS_DRIVER_MISMATCH
+
+这是目前唯一抓到的"分页路径硬错误码"。之前几轮的 4913 全部为 0。
+
+（更正：0xC00000BB 是 STATUS_NOT_SUPPORTED，不是 DRIVER_MISMATCH。
+  STATUS_GRAPHICS_DRIVER_MISMATCH 是 0xC01E0009。）
+
+paging_dispatch.c 里只有两处返回 STATUS_NOT_SUPPORTED：
+
+  第 64 行   不支持的操作类型
+  第 80 行   u->PageTableLevel ? STATUS_NOT_SUPPORTED : 校验分配
+
+最后那条记录正好是 Operation=UPDATE_PAGE_TABLE 且 hAllocation=0。
+因此最可能的解释是：VidMm 发来一个 PageTableLevel 非 0 的页表更新，
+我们直接回了 STATUS_NOT_SUPPORTED。
+
+问题：这条路径是否允许非 0 的 PageTableLevel？我们目前只支持单层
+（GetRootPageTableSize 报 128 KiB 根的用法），如果 VidMm 在这个配置下
+仍会请求更深的层级，说明我们对层级/根表容量的声明与 VidMm 的预期不一致。
+
+======================================================================
+二、TDR 恢复本身是成功的，但恢复后没有提交
+======================================================================
+
+多轮日志显示：
+
+  4950 / 4956:2 / 4951:0    ResetFromTimeout 进入、状态=2、返回成功
+  4952 / 4953:0             RestartFromTimeout 进入、返回成功
+  4960:0 4961:0 4962:0      平台预检、固件加载、后端重启 全部成功
+  4963:0 4964:0             Worker.Failure、Queue.Failure 均为 0
+  4971 持续增长              工作线程在恢复后仍然活着
+
+  4920 x0                   SubmitCommandVirtual 全程零次
+  4900 x0                   CreateAllocation 全程零次
+
+另有一次启动中，8 次 TDR 之后 RestartFromTimeout 返回
+  4953:3221225628 = 0xC000009C = STATUS_DEVICE_DATA_ERROR
+与蓝屏参数 3（0xFFFFFFFFC000009C）完全一致，Windows 随即 0x116。
+按 adapter_reset.c 的逻辑，这对应"已有硬件故障被锁存"的分支。
+
+======================================================================
+三、应用级建卡与功能级别已确认（OLED 首次）
+======================================================================
+
+探针在同一台 OLED 上的输出：
+
+  adapter 0  00000000:000043a2  flags=0  Tegra X1 (GM20B)
+  adapter 1  00000000:000044fb  flags=2  Microsoft Basic Render Driver
+  createdevice 00000000  feature=b000        ← FL 11_0
+  load  ...\DriverStore\tegragpurender.inf_arm64_<hash>\tegragpuno3d.dll
+
+UMD 侧同轮的记录（含进程号）：
+
+  create-device:init 0 832 / create-device:ok 720911 832
+  create-device:init 0 652 / create-device:ok 720911 652
+  create-device:init 0 4004 / create-device:ok 720911 4004
+
+结论：适配器枚举、D3D11 建卡、FL 11_0 协商在 OLED 上全部成功，
+多个进程各自建卡也都返回 S_OK。这与 Lite 的 FL 11_1 记录一致（同一 DDI 路径）。
+
+======================================================================
+四、与 DanilKhmyrov 的 OLED 记录对照（重要）
+======================================================================
+
+他的 notes-for-mesa-switch-woa.md 里有两段与我们的现象高度吻合：
+
+1) StartDevice 时机
+   登录后约 4 分钟才启动会在第 2 步 TgGpuCreateTableSegment 失败，
+   返回 0xC0000017（NO_MEMORY），因为需要 16 MB 连续表段。
+   登录后 1-2 分钟内启动总是成功。
+   → 这可能就是我们偶发 Code 43 的来源。
+
+2) 启动挂死的触发条件与绕法
+   时序：DWM 设置模式 → DWM 提交 4 帧旋转画面 → Explorer 创建第二个设备
+        → 两者同时提交 → 追踪停止（无错误事件、无复位请求）
+   绕法：切换期间挂起 explorer、StartMenuExperienceHost、SearchHost、
+        TextInputHost、Widgets，让 DWM 独占 GPU 约 10 秒后恢复。
+        他记录为 5/5 成功。
+   → 我们日志里确实同时出现多个进程建卡（PID 832/652/4004），
+     与此描述一致。
+
+我们按他的方法做了一次试验（15 秒内反复结束上述进程，随后放开），
+但该轮在分页路径上先返回了 DRIVER_MISMATCH，因此绕法本身尚未得到验证。
+
+======================================================================
+五、当前状态与下一步
+======================================================================
+
+当前已回滚到安全状态：服务 Start=4、许可清零、所有实验钩子撤除，
+完整回滚包保存在 SD 卡 N:\agent\backup\20261128-0201\。
+
+下一步优先级：
+
+  P1  定位 0xC00000BB 的确切返回点（allocation.c 的三处 ABI 校验），
+      并确认"无关联分配的页表操作"应当如何通过校验。
+  P2  在许可正确授予、驱动确实启动的前提下，重跑 Danil 的挂起绕法。
+  P3  对齐 Danil 的 StartDevice 时机经验，避免 16 MB 连续表段的分配失败。
+
+需要你们确认的问题：
+
+  Q1  UPDATE_PAGE_TABLE_CLEAR_BITS 且 hAllocation 为 0 时，
+      我们的私有数据校验是否应当跳过？上游实现里这条路径怎么处理？
+  Q2  RestartFromTimeout 返回 STATUS_DEVICE_DATA_ERROR 的判定条件，
+      是否就是"Engine 上仍锁存着 fault"？如果是，我们应当在哪里清除它？
+  Q3  你们验证 1d7fcf5d75ed 时，同轮是否也观察过 4920（提交）计数？
+      我们想以那个数字作为"恢复成功"的对照基线。

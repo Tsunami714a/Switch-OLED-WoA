@@ -1,0 +1,229 @@
+diff --git a/tegra-x1-wddm/tests/test_debug_report.py b/tegra-x1-wddm/tests/test_debug_report.py
+index 83486f408cb..a25384a493a 100644
+--- a/tegra-x1-wddm/tests/test_debug_report.py
++++ b/tegra-x1-wddm/tests/test_debug_report.py
+@@ -135,6 +135,7 @@ with tempfile.TemporaryDirectory(prefix='tg-debug-report-') as directory:
+     (path / 'ntddk.h').write_text(wdk)
+     (path / 'test.c').write_text(test)
+     subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
++                    '-D_CRT_SECURE_NO_WARNINGS', '-Wno-deprecated-declarations',
+                     '-fsanitize=address,undefined', '-I' + str(path),
+                     '-I' + str(root / 'windows'), str(path / 'test.c'),
+                     '-o', str(path / 'test')], check=True)
+diff --git a/tegra-x1-wddm/tests/test_execute_init.c b/tegra-x1-wddm/tests/test_execute_init.c
+index dcd6c60272e..241b0f09c99 100644
+--- a/tegra-x1-wddm/tests/test_execute_init.c
++++ b/tegra-x1-wddm/tests/test_execute_init.c
+@@ -1,3 +1,11 @@
++#if defined(_WIN32)
++#include <stdlib.h>
++#include <malloc.h>
++#define aligned_alloc(a, s) _aligned_malloc((s), (a))
++#define ALIGNED_FREE(p) _aligned_free(p)
++#else
++#define ALIGNED_FREE(p) free(p)
++#endif
+ /* SPDX-License-Identifier: MIT */
+ #include "../core/execute.h"
+ #include "../core/gpfifo.h"
+@@ -712,5 +720,5 @@ static void test_graphics_priv_timeouts(void)
+     assert(!m.regs[0x400500/4] && !m.regs[0x40013c/4] && !m.regs[0x400138/4] &&
+            !m.regs[0x400130/4] && !m.regs[0x400134/4]);
+ 
+-    free(m.regs);free(work_buf);
++    free(m.regs);ALIGNED_FREE(work_buf);
+ }
+diff --git a/tegra-x1-wddm/tests/test_gr_context.c b/tegra-x1-wddm/tests/test_gr_context.c
+index 1cb1257946c..77a86b5be20 100644
+--- a/tegra-x1-wddm/tests/test_gr_context.c
++++ b/tegra-x1-wddm/tests/test_gr_context.c
+@@ -1,3 +1,11 @@
++#if defined(_WIN32)
++#include <stdlib.h>
++#include <malloc.h>
++#define aligned_alloc(a, s) _aligned_malloc((s), (a))
++#define ALIGNED_FREE(p) _aligned_free(p)
++#else
++#define ALIGNED_FREE(p) free(p)
++#endif
+ /* SPDX-License-Identifier: MIT */
+ /* Explicit MMIO/GPU-write substitutes. No physical GPU is exercised here. */
+ #include "../platform/t214_gr_context.h"
+@@ -375,7 +383,7 @@ int main(int argc,char **argv)
+         assert(pt[(TG_GPU_GR_WORK_VA+TG_GPU_DRAW_OFFSET+4096)>>12]==pte);
+         assert(tg_gpu_pte_4k(0x90000000,false,true,&pte)&&pt[TG_GPU_GR_WORK_VA>>12]==pte);
+         assert(!pt[(TG_GPU_GR_WORK_VA+TG_GPU_GR_CHANNEL_WORK_BYTES)>>12]);
+-        free(arena);
++        ALIGNED_FREE(arena);
+     }
+     if(argc==2) {
+         FILE *f=fopen(argv[1],"rb");assert(f && !fseek(f,0,SEEK_END));long bytes=ftell(f);
+@@ -388,7 +396,7 @@ int main(int argc,char **argv)
+                m.regs[TEX_M_DBG2/4]==TEX_M_DBG2_NETB_VALUE);
+         puts("External NETB graphics initialization streams: PASS (model only)");
+     }
+-    free(m.regs);free(m.inst);free(m.work);
++    free(m.regs);free(m.inst);ALIGNED_FREE(m.work);
+     puts("PASS: GR golden-save order, helper loads, shader-output exception policy, mappings and failure rejection (model only)");
+     return 0;
+ }
+diff --git a/tegra-x1-wddm/tests/test_gr_draw.c b/tegra-x1-wddm/tests/test_gr_draw.c
+index e0cf7274543..5249c0d50db 100644
+--- a/tegra-x1-wddm/tests/test_gr_draw.c
++++ b/tegra-x1-wddm/tests/test_gr_draw.c
+@@ -1,3 +1,11 @@
++#if defined(_WIN32)
++#include <stdlib.h>
++#include <malloc.h>
++#define aligned_alloc(a, s) _aligned_malloc((s), (a))
++#define ALIGNED_FREE(p) _aligned_free(p)
++#else
++#define ALIGNED_FREE(p) free(p)
++#endif
+ /* SPDX-License-Identifier: MIT */
+ /* Packet and upload model only; no physical shader execution is simulated. */
+ #include "../core/gr_draw.h"
+@@ -64,7 +72,7 @@ int main(void)
+     code[(4096+0x30)/4]^=1;assert(!tg_gpu_check_draw_code(code,8192));
+     assert(!tg_gpu_prepare_draw_code(code,8191,&s));
+     assert(!tg_gpu_prepare_draw_code(code+1,8192,&s));
+-    free(backing);
++    ALIGNED_FREE(backing);
+     puts("GM20B NAK shader upload, scissored triangle packet and corruption checks: PASS (model only)");
+     return 0;
+ }
+diff --git a/tegra-x1-wddm/tools/build.py b/tegra-x1-wddm/tools/build.py
+index b99aa3a489d..32f24811277 100644
+--- a/tegra-x1-wddm/tools/build.py
++++ b/tegra-x1-wddm/tools/build.py
+@@ -79,7 +79,7 @@ core = [root / "core/gm20b_mmu.c", root / "core/report.c", root / "core/gpfifo.c
+         root / "platform/t214_gr_context.c", root / "platform/t214_interrupt.c", encoder]
+ subprocess.run(["python3", str(root / "tests/test_debug_report.py")], check=True)
+ host = args.out / "test-gm20b-core"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 *[f"-I{p}" for p in mesa_includes], *map(str, core), str(root / "tests/test_core.c"),
+                 str(root / "tests/test_execute_init.c"),
+                 str(root / "tests/test_boot_bar1.c"),
+@@ -98,21 +98,21 @@ subprocess.run([args.cc,"-std=c11","-O2","-Wall","-Wextra","-Werror",
+ subprocess.run([str(present_test.resolve())],check=True)
+ power = root / "platform/t214_power.c"
+ power_test = args.out / "test-t214-power"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(power), str(root / "tests/test_power.c"), "-o", str(power_test)], check=True)
+ subprocess.run([str(power_test.resolve())], check=True)
+ clock = root / "platform/t214_clock.c"
+ clock_test = args.out / "test-t214-clock"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(clock), str(root / "tests/test_clock.c"), "-o", str(clock_test)], check=True)
+ subprocess.run([str(clock_test.resolve())], check=True)
+ dc_test = args.out / "test-dc-portrait"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(root / "platform/t214_dc.c"), str(root / "tests/test_dc_portrait.c"),
+                 "-o", str(dc_test)], check=True)
+ subprocess.run([str(dc_test.resolve())], check=True)
+ frontend_test = args.out / "test-t214-frontend"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(root / "platform/t214_frontend.c"), str(root / "tests/test_frontend.c"),
+                 "-o", str(frontend_test)], check=True)
+ subprocess.run([str(frontend_test.resolve())], check=True)
+@@ -123,7 +123,7 @@ subprocess.run([args.cc,"-std=c11","-O2","-Wall","-Wextra","-Werror",
+ subprocess.run([str(interrupt_test.resolve())],check=True)
+ tlb = root / "platform/t214_mmu.c"
+ tlb_test = args.out / "test-tlb"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(tlb), str(root / "tests/test_tlb.c"), "-o", str(tlb_test)], check=True)
+ subprocess.run([str(tlb_test.resolve())], check=True)
+ channel_test=args.out / "test-channel"
+@@ -139,7 +139,7 @@ nvdec_core = [nvdec_dir / "nvdec_sha256.c", nvdec_dir / "nvdec_fw.c",
+               nvdec_dir / "nvdec_h264.c", nvdec_dir / "nvdec_engine.c"]
+ nvdec_inc = [*mesa_includes, nvdec_dir]
+ nvdec_platform_test = args.out / "test-nvdec-platform"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 f"-I{root / 'platform'}",
+                 str(root / "platform/t214_nvdec.c"),
+                 str(root / "tests/test_nvdec_platform.c"),
+@@ -147,7 +147,7 @@ subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+ subprocess.run([str(nvdec_platform_test.resolve())], check=True)
+ if args.nvdec_firmware:
+     nvdec_model_test = args.out / "test-nvdec-model"
+-    subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++    subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                     *[f"-I{p}" for p in nvdec_inc],
+                     str(root / "tests/test_nvdec.c"),
+                     *map(str, nvdec_core),
+@@ -158,7 +158,7 @@ else:
+     print("NVDEC firmware model test skipped: --nvdec-firmware not provided")
+ if args.nvdec_sample:
+     nvdec_h264_test = args.out / "test-nvdec-h264"
+-    subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++    subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                     *[f"-I{p}" for p in nvdec_inc],
+                     str(root / "tests/test_nvdec_h264.c"),
+                     str(nvdec_dir / "nvdec_h264.c"), str(nvdec_dir / "nvdec_parse.c"),
+@@ -170,14 +170,14 @@ else:
+ 
+ # --- tgd3d D3D11VA mapping and NV12 CSC controls ---------------------------
+ csc_test = args.out / "test-tgd3d-csc"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 f"-I{mesa_src / 'nouveau/tgd3d'}",
+                 str(root / "tests/test_tgd3d_csc.c"),
+                 str(mesa_src / "nouveau/tgd3d/tgd3d_csc.c"),
+                 "-o", str(csc_test), "-lm"], check=True)
+ subprocess.run([str(csc_test.resolve())], check=True)
+ h264_map_test = args.out / "test-tgd3d-h264-map"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 f"-I{mesa_src / 'nouveau/tgd3d'}", f"-I{nvdec_dir}",
+                 str(root / "tests/test_tgd3d_h264_map.c"),
+                 str(mesa_src / "nouveau/tgd3d/tgd3d_h264_map.c"),
+@@ -195,28 +195,28 @@ else:
+     print("NV12 CSC SPIR-V validation skipped: glslangValidator/spirv-val unavailable")
+ gr_firmware = root / "core/gr_firmware.c"
+ gr_firmware_test = args.out / "test-gr-firmware"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(gr_firmware), str(root / "tests/test_gr_firmware.c"),
+                 "-o", str(gr_firmware_test)], check=True)
+ subprocess.run([str(gr_firmware_test.resolve())], check=True)
+ acr_test = args.out / "test-acr-firmware"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(root / "core/acr_firmware.c"), str(gr_firmware),
+                 str(root / "tests/test_acr_firmware.c"), "-o", str(acr_test)], check=True)
+ subprocess.run([str(acr_test.resolve()), *([str(args.acr_firmware.resolve())] if args.acr_firmware else [])], check=True)
+ acr_boot_test = args.out / "test-acr-boot"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(root / "platform/t214_acr.c"), str(root / "tests/test_acr_boot.c"),
+                 "-o", str(acr_boot_test)], check=True)
+ subprocess.run([str(acr_boot_test.resolve())], check=True)
+ pmu_test = args.out / "test-pmu-boot"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(root / "platform/t214_pmu.c"), str(root / "tests/test_pmu_boot.c"),
+                 "-o", str(pmu_test)], check=True)
+ subprocess.run([str(pmu_test.resolve())], check=True)
+ gr = root / "platform/t214_gr.c"
+ gr_test = args.out / "test-gr-boot"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(gr), str(gr_firmware), str(root / "platform/t214_frontend.c"),
+                 str(root / "tests/test_gr_boot.c"), "-o", str(gr_test)], check=True)
+ subprocess.run([str(gr_test.resolve())], check=True)
+@@ -238,7 +238,7 @@ subprocess.run([args.cc,"-std=c11","-O2","-Wall","-Wextra","-Werror",
+                 str(root / "tests/test_gr_draw.c"),"-o",str(gr_draw_test)],check=True)
+ subprocess.run([str(gr_draw_test.resolve())],check=True)
+ gr_context_test = args.out / "test-gr-context"
+-subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++subprocess.run([args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-Wno-deprecated-declarations", "-Wno-sign-compare",
+                 str(root / "platform/t214_gr_context.c"),str(root / "core/gr_image.c"), str(gr), str(gr_firmware),
+                 str(root / "platform/t214_frontend.c"), str(root / "core/gm20b_mmu.c"),
+                 str(root / "tests/test_gr_context.c"), "-o", str(gr_context_test)], check=True)

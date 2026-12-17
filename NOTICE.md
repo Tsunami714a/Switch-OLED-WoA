@@ -1,0 +1,33 @@
+# 来源与许可证说明（NOTICE）
+
+本仓库是 Nintendo Switch OLED（Aula / Tegra X1+）Windows 11 ARM64 移植工作的**整理记录与补丁集**，不是完整操作系统镜像或完整上游仓库。
+
+## 上游项目
+
+| 项目 | 用途 | 来源/版本 |
+|---|---|---|
+| `mesa-switch-woa` | Mesa / Tegra X1 WDDM KMD（本仓库 `src/mesa-switch-woa` 与 `patches/dock-kmd-build38.patch` 的基础） | `https://github.com/ruje0504-2/mesa-switch-woa`，本地分支 `build25-dock`；上游 `main` 无 dock 代码 |
+| `winx` | 上游参考：`SwitchBattery/bm92_dock.h`（底座协议）、`SwitchFan/dp_rail.h`、UEFI `DockHpd`/`GpuDockWindowsResources` | `https://github.com/ruje0504-2/winx`，commit `c029710` / `11f0045`；**无 KMD dock 实现** |
+| `windows-switch` | UEFI、XUSB/USB、`usb-win11only.patch`、`swbatt`/`swhid` 基础 | `https://github.com/DanilKhmyrov/windows-switch`，本地分支 `main`；其 README 将 dock 列为待测 |
+| `Windows-for-Switch-Drivers` / `drv-up1205` | HDH-001 `TegraXusb` + `switchbattery` port power 参考 | `https://github.com/ruje0504-2/Windows-for-Switch-Drivers`（`drv-up1205`，`switchbattery 1.0.0.7`） |
+| `stdvga-win-for-qemu` | WDDM `RecommendFunctionalVidPn` / HPD 后推荐 functional VidPn 的参考实现 | `aliyun/stdvga-win-for-qemu`（仅作语义参考，未直接拷贝代码） |
+| Microsoft WDK | `d3dkmddi.h`、KMDF/SPB/Battery 头文件与库（构建依赖，不随本仓库分发） | Windows Kits 10.0.26100 / KMDF 1.15 |
+
+## 许可证
+
+- **Mesa 部分**（KMD 源码及 diff 的基础）按 Mesa 的 MIT 许可证；具体以 `mesa-switch-woa` 上游仓库的 LICENSE 为准。
+- **`winx` / `windows-switch` / `Windows-for-Switch-Drivers`** 相关代码与补丁分别沿用其上游许可证；使用/再分发前请查阅对应仓库的 LICENSE。
+- **本仓库的文档、排查笔记、报告**（`docs/`、`notes/`、`reports/`、`README.md`、`STATUS.md` 等）的许可证**待定**；发布前请维护者确认（建议与上游兼容的 MIT 或 CC-BY-4.0）。
+- 本仓库**不包含** WDK、固件、密钥、证书或任何第三方二进制。
+
+## 参考与协作
+
+- 底座根因分析由两个只读子智能体完成并与 lead 交叉核对：
+  - `dock-usb`：`notes/dock-usb-findings.md`
+  - `dock-display`：`notes/dock-display-findings.md`
+  - 汇总/给 Gemini 的审查报告：`notes/dock-status-for-gemini-20261217.md`
+- 历史技术文档与报告保留原始表述；其中部分结论已被后续工作修正或推翻，请以 `STATUS.md` 和 `notes/` 的最新 findings 为准。
+
+## 免责声明
+
+本项目是硬件 bring-up 实验，包含未验证、失败和历史路径；按“现状”提供，不保证可启动、不保证稳定、不保证不损坏设备。操作者需自行承担刷机、驱动替换、注册表修改和硬件风险。

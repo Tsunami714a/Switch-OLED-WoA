@@ -1,0 +1,642 @@
+diff --git a/drivers/swbatt/swbatt.c b/drivers/swbatt/swbatt.c
+index e45ae3c..9062ac4 100644
+--- a/drivers/swbatt/swbatt.c
++++ b/drivers/swbatt/swbatt.c
+@@ -26,7 +26,7 @@
+ // needs: reads of the MAX77812 (0x31/0x33); writes only to M1 (the GPU rail): its voltage
+ // (0x23) between 0.6 and 1.05 V and its enable bit in EN_CTRL (0x06), never M3 (DRAM) or M4
+ // (CPU). I2C5 is shared with swhid through a named synchronization event.
+-#include <ntddk.h>
++#include <ntifs.h>
+ #include <batclass.h>
+ 
+ // Exported by ntoskrnl.lib but not declared in the WDK headers.
+@@ -315,7 +315,8 @@ static ULONG FanForTemp(LONG socC)
+ 
+ static BOOLEAN ReadSnapshot(SNAPSHOT *s, ULONG raw[8])
+ {
+-    ULONG soc, vcell, current, fullcap, design, temp, tte, chg, tHigh, tFrac, tLocal;
++    ULONG soc = 0, vcell = 0, current = 0, fullcap = 0, design = 0, temp = 0, tte = 0;
++    ULONG chg = 0, tHigh, tFrac, tLocal;
+     BOOLEAN gaugeOk, chargerOk;
+ 
+     RtlZeroMemory(s, sizeof(*s));
+@@ -365,6 +366,8 @@ static VOID Shutdown(VOID)
+         POWER_ACTION_CRITICAL | POWER_ACTION_OVERRIDE_APPS, TRUE);
+ }
+ 
++static VOID LogCpuVoltage(VOID);
++
+ // Read-only access to the clock registers, to log the current CPU and memory clocks.
+ static VOID LogHex8(ULONG value)
+ {
+@@ -612,24 +615,7 @@ static VOID LogClocks(VOID)
+         LogHex8(car[0x150 / 4]);
+         MmUnmapIoSpace((PVOID) car, 0x1000);
+     }
+-    // CPU voltage: MAX77812 regulator (I2C5, 0x31 or 0x33), register M4_VOUT, read only.
+-    address.QuadPart = 0x7000D000ULL;
+-    car = MmMapIoSpace(address, I2C_SIZE, MmNonCached);
+-    if (car != NULL && g_i2c != NULL) {
+-        volatile ULONG *i2c1 = g_i2c;
+-        ULONG vout;
+-
+-        g_i2c = car;
+-        for (UCHAR addr = 0x31; addr <= 0x33; addr += 2) {
+-            if (ReadReg(addr, 0x26, 1, &vout)) {
+-                LogText(addr == 0x31 ? " cpu_mV@31=" : " cpu_mV@33=");
+-                LogNum((LONG) (250 + (vout & 0xFF) * 5));
+-            }
+-        }
+-        g_i2c = i2c1;
+-    }
+-    if (car != NULL)
+-        MmUnmapIoSpace((PVOID) car, I2C_SIZE);
++    LogCpuVoltage();
+     LogText("\r\n");
+ }
+ 
+@@ -670,6 +656,16 @@ static BOOLEAN CodecMute(UCHAR reg, BOOLEAN mute)
+ #define BRIDGE_REPORT_GPU_UV     0x106u
+ #define BRIDGE_REPORT_GPU_STATUS 0x107u
+ #define BRIDGE_REPORT_ABI        0x108u
++#define BRIDGE_RELEASE_RAIL 0x10du
++#define BRIDGE_CLAIM_RAIL   0x10eu
++#define RAIL_ABI            0x00010001u
++#define RAIL_QUERY_MAGIC    0x5241494cu
++#define RAIL_HANDOFF_MAGIC  0x52484f00u
++#define RAIL_HANDOFF_MASK   0xffffff00u
++#define RAIL_ACK            0x80000000u
++#define RAIL_CLAIMED        1u
++#define RAIL_HANDOFF        2u
++#define RAIL_ISOLATED       4u
+ #define I2C5_PHYS           0x7000D000ULL
+ #define GPU_PMIC_EN_CTRL    0x06
+ #define GPU_PMIC_M1_VOUT    0x23
+@@ -692,22 +688,30 @@ static UCHAR g_gpuPmic;                     // 0x31 or 0x33 once found
+ static volatile LONG g_socC = 255;          // last SoC temperature, 255 = unknown
+ static volatile LONG g_gpuReport[4];        // GPU driver reports: kHz, uV, status, protocol id
+ 
+-// The same named event as swhid: one I2C5 user at a time. A wait that times out (another driver
+-// stuck) proceeds and is logged rather than blocking the caller for good.
+-static VOID I2c5Lock(VOID)
+-{
+-    LARGE_INTEGER timeout;
++/* Protected by the same I2C5 event as the wire transactions. Ownership
++ * survives KMD file closure and reload while the SwBatt provider is loaded. */
++static struct {
++    ULONG flags;
++    USHORT sequence, token, lastReleased;
++    UCHAR originalEnable, originalVout;
++} g_rail;
+ 
+-    timeout.QuadPart = -10000LL * 200;
+-    if (g_i2c5Lock != NULL &&
+-            KeWaitForSingleObject(g_i2c5Lock, Executive, KernelMode, FALSE, &timeout) == STATUS_TIMEOUT)
+-        LogText("bridge: i2c5 lock timeout\r\n");
+-}
++static VOID EnsureI2c5Mapping(VOID);
++static VOID EnsureI2c5Lock(VOID);
+ 
+-static VOID I2c5Unlock(VOID)
++static NTSTATUS I2c5Lock(VOID)
+ {
+-    if (g_i2c5Lock != NULL)
+-        KeSetEvent(g_i2c5Lock, IO_NO_INCREMENT, FALSE);
++    LARGE_INTEGER timeout;
++    EnsureI2c5Mapping();
++    EnsureI2c5Lock();
++    if (g_i2c5 == NULL)
++        return STATUS_DEVICE_NOT_READY;
++    /* Upstream 2026-12-03: with no shared event the bridge still serves, unlocked. */
++    if (g_i2c5Lock == NULL)
++        return STATUS_SUCCESS;
++    timeout.QuadPart = -10000LL * 200;
++    NTSTATUS status = KeWaitForSingleObject(g_i2c5Lock, Executive, KernelMode, FALSE, &timeout);
++    return status == STATUS_TIMEOUT ? STATUS_IO_TIMEOUT : status;
+ }
+ 
+ static BOOLEAN P5Xfer(UCHAR addr, BOOLEAN read, ULONG *data, ULONG size)
+@@ -721,6 +725,8 @@ static BOOLEAN P5Xfer(UCHAR addr, BOOLEAN read, ULONG *data, ULONG size)
+     g_i2c5[0x8C / 4] = (1 << 5) | (1 << 2) | 1;
+     for (poll = 0; poll < 20 && (g_i2c5[0x8C / 4] & 1); poll++)
+         KeStallExecutionProcessor(1);
++    if (g_i2c5[0x8C / 4] & 1)
++        return FALSE;
+     g_i2c5[0x00 / 4] |= 1 << 9;
+     for (poll = 0; g_i2c5[0x1C / 4] & (1 << 8); poll++) {
+         if (poll == 20000)
+@@ -741,14 +747,27 @@ static BOOLEAN PmicRead(UCHAR addr, UCHAR reg, UCHAR *value)
+ 
+     if (g_i2c5 == NULL)
+         return FALSE;
+-    I2c5Lock();
+     ok = P5Xfer(addr, FALSE, &data, 1) && P5Xfer(addr, TRUE, &data, 1);
+-    I2c5Unlock();
+     if (ok)
+         *value = (UCHAR) data;
+     return ok;
+ }
+ 
++/* M4 is read-only. The battery sampler shares the GPU/HID bus gate. */
++static VOID LogCpuVoltage(VOID)
++{
++    UCHAR vout;
++    if (I2c5Lock() != STATUS_SUCCESS)
++        return;
++    for (UCHAR addr = 0x31; addr <= 0x33; addr += 2) {
++        if (PmicRead(addr, 0x26, &vout)) {
++            LogText(addr == 0x31 ? " cpu_mV@31=" : " cpu_mV@33=");
++            LogNum((LONG)(250 + vout * 5));
++        }
++    }
++    if (g_i2c5Lock != NULL) KeSetEvent(g_i2c5Lock, IO_NO_INCREMENT, FALSE);
++}
++
+ static BOOLEAN PmicWrite(UCHAR addr, UCHAR reg, UCHAR value)
+ {
+     ULONG data = reg | ((ULONG) value << 8);
+@@ -756,9 +775,7 @@ static BOOLEAN PmicWrite(UCHAR addr, UCHAR reg, UCHAR value)
+ 
+     if (g_i2c5 == NULL)
+         return FALSE;
+-    I2c5Lock();
+     ok = P5Xfer(addr, FALSE, &data, 2);
+-    I2c5Unlock();
+     return ok;
+ }
+ 
+@@ -797,51 +814,286 @@ static BOOLEAN PmicWriteRetry(UCHAR addr, UCHAR reg, UCHAR value)
+     return FALSE;
+ }
+ 
+-static VOID LogGpu(const CHAR *what, ULONG reg, ULONG value)
++/* Producers capture a fixed-size record. Only the polling thread touches
++ * bat.txt; a slow SD write cannot hold I2C5 or time out a GPU preflight. */
++typedef struct {
++    ULONG ms, reg, address, value, status, owners, flags, savedM1, pmic;
++    ULONG readEn, readVout;
++} RAIL_EVENT;
++#define RAIL_EVENTS 16
++static KSPIN_LOCK g_railLogLock;
++static RAIL_EVENT g_railEvents[RAIL_EVENTS];
++static ULONG g_railNext, g_railCount, g_railLost;
++
++typedef struct { ULONG enable, vout; } M1_READBACK;
++
++static VOID TraceRail(const BRIDGE_REQUEST *in, NTSTATUS status, BOOLEAN locked,
++                      const M1_READBACK *readback)
++{
++    RAIL_EVENT ev = {0};
++    KIRQL irql;
++    ev.ms = (ULONG)(KeQueryInterruptTime() / 10000u);
++    ev.reg = in->reg;
++    ev.address = in->address;
++    ev.value = in->value;
++    ev.status = (ULONG)status;
++    ev.readEn = readback->enable;
++    ev.readVout = readback->vout;
++    ev.flags = locked ? g_rail.flags : MAXULONG;
++    if (locked) {
++        ev.pmic = g_gpuPmic;
++        ev.owners = ((ULONG)g_rail.sequence << 16) | g_rail.token;
++        ev.savedM1 = ((ULONG)g_rail.originalEnable << 8) | g_rail.originalVout;
++    }
++    KeAcquireSpinLock(&g_railLogLock, &irql);
++    g_railEvents[g_railNext] = ev;
++    g_railNext = (g_railNext + 1) % RAIL_EVENTS;
++    if (g_railCount < RAIL_EVENTS)
++        ++g_railCount;
++    else
++        ++g_railLost;
++    KeReleaseSpinLock(&g_railLogLock, irql);
++}
++
++static BOOLEAN DrainRailLog(VOID)
++{
++    RAIL_EVENT events[RAIL_EVENTS];
++    KIRQL irql;
++    KeAcquireSpinLock(&g_railLogLock, &irql);
++    ULONG count = g_railCount, lost = g_railLost;
++    ULONG first = (g_railNext + RAIL_EVENTS - count) % RAIL_EVENTS;
++    for (ULONG i = 0; i < count; ++i)
++        events[i] = g_railEvents[(first + i) % RAIL_EVENTS];
++    g_railNext = g_railCount = g_railLost = 0;
++    KeReleaseSpinLock(&g_railLogLock, irql);
++    for (ULONG i = 0; i < count; ++i) {
++        const RAIL_EVENT *e = &events[i];
++        if (g_len > LOG_SIZE - 220) {
++            RtlMoveMemory(g_log, g_log + LOG_SIZE / 4, g_len - LOG_SIZE / 4);
++            g_len -= LOG_SIZE / 4;
++        }
++        LogText("rail ms="); LogHex8(e->ms);
++        LogText(" reg="); LogHex8(e->reg);
++        LogText(" addr="); LogHex8(e->address);
++        LogText(" val="); LogHex8(e->value);
++        LogText(" status="); LogHex8(e->status);
++        LogText(" seqToken="); LogHex8(e->owners);
++        LogText(" flags="); LogHex8(e->flags);
++        LogText(" savedM1="); LogHex8(e->savedM1);
++        LogText(" pmic="); LogHex8(e->pmic);
++        if (e->reg == BRIDGE_RELEASE_RAIL) {
++            LogText(" readEN="); LogHex8(e->readEn);
++            LogText(" readV="); LogHex8(e->readVout);
++        }
++        LogText("\r\n");
++    }
++    if (lost) {
++        LogText("rail lost="); LogHex8(lost); LogText("\r\n");
++    }
++    return count || lost;
++}
++
++static NTSTATUS QueryPmicAddress(BRIDGE_REQUEST *r)
+ {
+-    static const CHAR digits[] = "0123456789ABCDEF";
+-    CHAR text[8];
+-
+-    LogText("bridge: ");
+-    LogText(what);
+-    text[0] = ' ';
+-    text[1] = digits[(reg >> 4) & 0xF];
+-    text[2] = digits[reg & 0xF];
+-    text[3] = '=';
+-    text[4] = digits[(value >> 4) & 0xF];
+-    text[5] = digits[value & 0xF];
+-    text[6] = 0;
+-    LogText(text);
+-    LogText("\r\n");
+-    SaveLog();
++    UCHAR value;
++    ULONG round;
++
++    // Exactly one of 0x31/0x33 answers; a transient bus error can make the probe ambiguous,
++    // so it is repeated a few times before giving up.
++    for (round = 0; g_gpuPmic == 0 && round < 3; round++) {
++        BOOLEAN at31 = PmicRead(0x31, GPU_PMIC_M1_VOUT, &value);
++        BOOLEAN at33 = PmicRead(0x33, GPU_PMIC_M1_VOUT, &value);
++        if (at31 != at33) {
++            g_gpuPmic = at31 ? 0x31 : 0x33;
++        } else {
++            InterlockedIncrement(&g_i2cRetries);
++        }
++    }
++    if (g_gpuPmic == 0)
++        return STATUS_DEVICE_NOT_READY;
++    if (r->address == RAIL_QUERY_MAGIC) {
++        r->address = RAIL_ACK | g_rail.flags;
++        r->write = ((ULONG)g_rail.sequence << 16) | g_rail.token;
++    }
++    r->value = g_gpuPmic;
++    return STATUS_SUCCESS;
++}
++
++static BOOLEAN M1Valid(UCHAR enable, UCHAR vout)
++{
++    return vout <= GPU_M1_MAX && (!(enable & GPU_PMIC_M1_EN) || vout >= GPU_M1_MIN);
++}
++
++static NTSTATUS ClaimRail(BRIDGE_REQUEST *r, PFILE_OBJECT file, PIRP irp)
++{
++    if (r->write != 1 || r->value != RAIL_ABI || r->address > 0xffffu)
++        return STATUS_INVALID_PARAMETER;
++    if (!g_gpuPmic)
++        return STATUS_DEVICE_NOT_READY;
++    if ((r->address && !file) || (!r->address && g_rail.token))
++        return STATUS_ACCESS_DENIED;
++
++    /* An ordinary re-claim replaces the token, retaining the first hardware
++     * snapshot. A newer KMD may otherwise mistake its predecessor's 800 mV
++     * setting for firmware's original voltage. */
++    if (!(g_rail.flags & RAIL_CLAIMED)) {
++        UCHAR enable, vout;
++        if (!PmicReadRetry(g_gpuPmic, GPU_PMIC_EN_CTRL, &enable) ||
++            !PmicReadRetry(g_gpuPmic, GPU_PMIC_M1_VOUT, &vout))
++            return STATUS_IO_DEVICE_ERROR;
++        if (!M1Valid(enable, vout))
++            return STATUS_DEVICE_DATA_ERROR;
++        g_rail.originalEnable = enable & GPU_PMIC_M1_EN;
++        g_rail.originalVout = vout;
++    }
++    if (irp->Cancel)
++        return STATUS_CANCELLED;
++    USHORT next = (USHORT)(g_rail.sequence + 1u);
++    if (!next)
++        next = 1;
++    if (r->address > next)
++        next = (USHORT)r->address;
++    g_rail.sequence = next;
++    g_rail.token = r->address ? next : 0;
++    g_rail.flags = RAIL_CLAIMED;
++    if (file)
++        file->FsContext = (PVOID)(ULONG_PTR)g_rail.token;
++    if (r->address)
++        r->address = RAIL_ACK | g_rail.token;
++    return STATUS_SUCCESS;
+ }
+ 
+-static NTSTATUS BridgeRequest(BRIDGE_REQUEST *r)
++static NTSTATUS RecordHandoff(const BRIDGE_REQUEST *r)
++{
++    const ULONG flags = r->value & 0xffffu;
++    const USHORT token = (USHORT)(r->value >> 16);
++    const UCHAR address = (UCHAR)r->address;
++    if (r->write != 1 || (address && address != g_gpuPmic) ||
++        (flags != 0 && flags != RAIL_HANDOFF && flags != (RAIL_HANDOFF | RAIL_ISOLATED)))
++        return STATUS_INVALID_PARAMETER;
++    if (!(g_rail.flags & RAIL_CLAIMED))
++        return !flags && token == g_rail.lastReleased ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
++    if (token != g_rail.token)
++        return STATUS_INVALID_DEVICE_STATE;
++    g_rail.flags = RAIL_CLAIMED | flags;
++    return STATUS_SUCCESS;
++}
++
++static BOOLEAN WriteM1Checked(UCHAR reg, UCHAR value, ULONG *readback)
++{
++    UCHAR actual;
++    if (!PmicWriteRetry(g_gpuPmic, reg, value) || !PmicReadRetry(g_gpuPmic, reg, &actual))
++        return FALSE;
++    *readback = actual;
++    return actual == value;
++}
++
++static NTSTATUS ReleaseRail(const BRIDGE_REQUEST *r, M1_READBACK *rb)
++{
++    const USHORT token = (USHORT)(r->value >> 16);
++    UCHAR enable;
++    if (r->write != 1 || !g_gpuPmic || r->address != g_gpuPmic ||
++        !M1Valid((UCHAR)(r->value >> 8), (UCHAR)r->value))
++        return STATUS_INVALID_PARAMETER;
++    if (!(g_rail.flags & RAIL_CLAIMED))
++        return token && token == g_rail.lastReleased ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
++    if (token != g_rail.token)
++        return STATUS_INVALID_DEVICE_STATE;
++    if (!PmicReadRetry(g_gpuPmic, GPU_PMIC_EN_CTRL, &enable))
++        return STATUS_IO_DEVICE_ERROR;
++    enable = (UCHAR)((enable & ~GPU_PMIC_M1_EN) | g_rail.originalEnable);
++    /* Only the M1 bit belongs to this bridge. If the inherited rail was off,
++     * disable before restoring its idle VOUT. If on, program VOUT first. */
++    if (!g_rail.originalEnable && !WriteM1Checked(GPU_PMIC_EN_CTRL, enable, &rb->enable))
++        return STATUS_IO_DEVICE_ERROR;
++    if (!WriteM1Checked(GPU_PMIC_M1_VOUT, g_rail.originalVout, &rb->vout))
++        return STATUS_IO_DEVICE_ERROR;
++    if (g_rail.originalEnable && !WriteM1Checked(GPU_PMIC_EN_CTRL, enable, &rb->enable))
++        return STATUS_IO_DEVICE_ERROR;
++    LARGE_INTEGER settle;
++    settle.QuadPart = -50000LL;
++    KeDelayExecutionThread(KernelMode, FALSE, &settle);
++    g_rail.lastReleased = token;
++    g_rail.token = 0;
++    g_rail.flags = 0;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS BridgePmicLocked(BRIDGE_REQUEST *r, PFILE_OBJECT file, PIRP irp, M1_READBACK *rb)
+ {
+     UCHAR value, now;
++    if (r->reg == BRIDGE_QUERY_ADDRESS) {
++        if (r->write || (r->address && r->address != RAIL_QUERY_MAGIC))
++            return STATUS_INVALID_PARAMETER;
++        return QueryPmicAddress(r);
++    }
++    if (r->reg == BRIDGE_CLAIM_RAIL)
++        return ClaimRail(r, file, irp);
++    if (r->reg == BRIDGE_RELEASE_RAIL)
++        return ReleaseRail(r, rb);
++    if (r->reg == BRIDGE_REPORT_GPU_STATUS)
++        return RecordHandoff(r);
++    if (g_gpuPmic == 0 || r->address != g_gpuPmic || r->reg > 0xFF)
++        return STATUS_ACCESS_DENIED;
++    if (!r->write) {
++        if (!PmicReadRetry(g_gpuPmic, (UCHAR) r->reg, &value))
++            return STATUS_IO_DEVICE_ERROR;
++        r->value = value;
++        return STATUS_SUCCESS;
++    }
++    if ((g_rail.token || (file && file->FsContext)) &&
++        (!g_rail.token || !file || (ULONG_PTR)file->FsContext != g_rail.token))
++        return STATUS_ACCESS_DENIED;
++    if (r->write != 1 || r->value > 0xFF)
++        return STATUS_INVALID_PARAMETER;
++    if (r->reg == GPU_PMIC_M1_VOUT) {
++        if (r->value < GPU_M1_MIN || r->value > GPU_M1_MAX)
++            return STATUS_ACCESS_DENIED;
++    } else if (r->reg == GPU_PMIC_EN_CTRL) {
++        // Only the M1 enable bit may change; M2-M4 (DRAM, CPU) keep their current state.
++        if (!PmicReadRetry(g_gpuPmic, GPU_PMIC_EN_CTRL, &now))
++            return STATUS_IO_DEVICE_ERROR;
++        if ((r->value & GPU_PMIC_M1_EN) && !(now & GPU_PMIC_M1_EN)) {
++            if (!PmicReadRetry(g_gpuPmic, GPU_PMIC_M1_VOUT, &value))
++                return STATUS_IO_DEVICE_ERROR;
++            if (!M1Valid(GPU_PMIC_M1_EN, value))
++                return STATUS_ACCESS_DENIED;
++        }
++        if (((now ^ r->value) & ~GPU_PMIC_M1_EN) != 0)
++            return STATUS_ACCESS_DENIED;
++    } else {
++        return STATUS_ACCESS_DENIED;
++    }
++    if (!PmicWriteRetry(g_gpuPmic, (UCHAR) r->reg, (UCHAR) r->value))
++        return STATUS_IO_DEVICE_ERROR;
++
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS BridgeRequest(BRIDGE_REQUEST *r, PFILE_OBJECT file, PIRP irp)
++{
++    if (r->reg <= 0xffu || r->reg == BRIDGE_QUERY_ADDRESS ||
++        r->reg == BRIDGE_CLAIM_RAIL || r->reg == BRIDGE_RELEASE_RAIL ||
++        (r->reg == BRIDGE_REPORT_GPU_STATUS &&
++         (r->address & RAIL_HANDOFF_MASK) == RAIL_HANDOFF_MAGIC)) {
++        if (KeGetCurrentIrql() != PASSIVE_LEVEL)
++            return STATUS_INVALID_DEVICE_STATE;
++        BRIDGE_REQUEST input = *r;
++        M1_READBACK rb = {MAXULONG, MAXULONG};
++        NTSTATUS status = I2c5Lock();
++        if (status != STATUS_SUCCESS) {
++            TraceRail(&input, status, FALSE, &rb);
++            return status;
++        }
++        status = irp->Cancel ? STATUS_CANCELLED : BridgePmicLocked(r, file, irp, &rb);
++        if (input.reg >= BRIDGE_QUERY_ADDRESS || input.write || !NT_SUCCESS(status))
++            TraceRail(&input, status, TRUE, &rb);
++        if (g_i2c5Lock != NULL) KeSetEvent(g_i2c5Lock, IO_NO_INCREMENT, FALSE);
++        return status;
++    }
+ 
+     if (r->address == 0) {
+         switch (r->reg) {
+-        case BRIDGE_QUERY_ADDRESS: {
+-            ULONG round;
+-
+-            // Exactly one of 0x31/0x33 answers; a transient bus error can make the probe ambiguous,
+-            // so it is repeated a few times before giving up.
+-            for (round = 0; g_gpuPmic == 0 && round < 3; round++) {
+-                BOOLEAN at31 = PmicRead(0x31, GPU_PMIC_M1_VOUT, &value);
+-                BOOLEAN at33 = PmicRead(0x33, GPU_PMIC_M1_VOUT, &value);
+-                if (at31 != at33) {
+-                    g_gpuPmic = at31 ? 0x31 : 0x33;
+-                    LogGpu("pmic", 0, g_gpuPmic);
+-                } else {
+-                    InterlockedIncrement(&g_i2cRetries);
+-                }
+-            }
+-            if (g_gpuPmic == 0)
+-                return STATUS_DEVICE_NOT_READY;
+-            r->value = g_gpuPmic;
+-            return STATUS_SUCCESS;
+-        }
+         case BRIDGE_QUERY_TEMP:
+             r->value = (ULONG) g_socC;
+             return STATUS_SUCCESS;
+@@ -877,37 +1129,7 @@ static NTSTATUS BridgeRequest(BRIDGE_REQUEST *r)
+             return STATUS_INVALID_PARAMETER;
+         }
+     }
+-    if (g_gpuPmic == 0 || r->address != g_gpuPmic || r->reg > 0xFF)
+-        return STATUS_ACCESS_DENIED;
+-    if (!r->write) {
+-        if (!PmicReadRetry(g_gpuPmic, (UCHAR) r->reg, &value))
+-            return STATUS_IO_DEVICE_ERROR;
+-        r->value = value;
+-        return STATUS_SUCCESS;
+-    }
+-    if (r->value > 0xFF)
+-        return STATUS_INVALID_PARAMETER;
+-    if (r->reg == GPU_PMIC_M1_VOUT) {
+-        if (r->value < GPU_M1_MIN || r->value > GPU_M1_MAX) {
+-            LogGpu("refused M1 voltage", r->reg, r->value);
+-            return STATUS_ACCESS_DENIED;
+-        }
+-    } else if (r->reg == GPU_PMIC_EN_CTRL) {
+-        // Only the M1 enable bit may change; M2-M4 (DRAM, CPU) keep their current state.
+-        if (!PmicReadRetry(g_gpuPmic, GPU_PMIC_EN_CTRL, &now))
+-            return STATUS_IO_DEVICE_ERROR;
+-        if (((now ^ r->value) & ~GPU_PMIC_M1_EN) != 0) {
+-            LogGpu("refused EN_CTRL", r->reg, r->value);
+-            return STATUS_ACCESS_DENIED;
+-        }
+-    } else {
+-        LogGpu("refused write", r->reg, r->value);
+-        return STATUS_ACCESS_DENIED;
+-    }
+-    if (!PmicWriteRetry(g_gpuPmic, (UCHAR) r->reg, (UCHAR) r->value))
+-        return STATUS_IO_DEVICE_ERROR;
+-    LogGpu("write", r->reg, r->value);
+-    return STATUS_SUCCESS;
++    return STATUS_ACCESS_DENIED;
+ }
+ 
+ // IRP_MJ_CREATE/CLOSE and IRP_MJ_DEVICE_CONTROL on the bridge device. User-mode opens are refused.
+@@ -928,7 +1150,7 @@ static NTSTATUS BridgeDispatch(PIRP irp)
+                 stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(BRIDGE_REQUEST)) {
+             status = STATUS_BUFFER_TOO_SMALL;
+         } else {
+-            status = BridgeRequest((BRIDGE_REQUEST *) irp->AssociatedIrp.SystemBuffer);
++            status = BridgeRequest((BRIDGE_REQUEST *) irp->AssociatedIrp.SystemBuffer, stack->FileObject, irp);
+             if (NT_SUCCESS(status))
+                 irp->IoStatus.Information = sizeof(BRIDGE_REQUEST);
+         }
+@@ -938,21 +1160,58 @@ static NTSTATUS BridgeDispatch(PIRP irp)
+     return status;
+ }
+ 
++/* Diagnostic: record how far BridgeStart got (last value written wins). */
++static VOID RecordBridgeStage(ULONG stage)
++{
++    UNICODE_STRING path, value; OBJECT_ATTRIBUTES oa; HANDLE key = NULL;
++    RtlInitUnicodeString(&path, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\swbatt\\Parameters");
++    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
++    if (NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &oa))) {
++        RtlInitUnicodeString(&value, L"BridgeStage");
++        ZwSetValueKey(key, &value, 0, REG_DWORD, &stage, sizeof(stage));
++        ZwClose(key);
++    }
++}
++/* The named I2C5 event lives in \\BaseNamedObjects, which does not exist yet when
++ * this driver loads during boot. Create it whenever it becomes possible; the bridge
++ * device itself must not depend on it. */
++/* MmMapIoSpace can fail while the I2C5 power domain is still off during boot.
++ * Retry on demand instead of leaving every bridge request NOT_READY. */
++static VOID EnsureI2c5Mapping(VOID)
++{
++    PHYSICAL_ADDRESS address;
++    if (g_i2c5 != NULL) return;
++    address.QuadPart = I2C5_PHYS;
++    g_i2c5 = MmMapIoSpace(address, 0x100, MmNonCached);
++}
++
++static VOID EnsureI2c5Lock(VOID)
++{
++    UNICODE_STRING lockName;
++    if (g_i2c5Lock != NULL) return;
++    RtlInitUnicodeString(&lockName, L"\\KernelObjects\\SwitchWoaI2c5");
++    g_i2c5Lock = IoCreateSynchronizationEvent(&lockName, &g_i2c5LockHandle);
++}
++
+ static VOID BridgeStart(PDRIVER_OBJECT driver)
+ {
+     UNICODE_STRING name, lockName;
+     PHYSICAL_ADDRESS address;
+ 
+-    RtlInitUnicodeString(&lockName, L"\\BaseNamedObjects\\SwitchWoaI2c5");
+-    g_i2c5Lock = IoCreateSynchronizationEvent(&lockName, &g_i2c5LockHandle);
++    KeInitializeSpinLock(&g_railLogLock);
++    RtlInitUnicodeString(&lockName, L"\\KernelObjects\\SwitchWoaI2c5");
++    EnsureI2c5Lock();
++      RecordBridgeStage(g_i2c5Lock ? 10 : 11);
+     address.QuadPart = I2C5_PHYS;
+     g_i2c5 = MmMapIoSpace(address, 0x100, MmNonCached);
++      RecordBridgeStage(g_i2c5 ? 20 : 21);
+     RtlInitUnicodeString(&name, L"\\Device\\SwitchBacklight");
+     if (g_i2c5 == NULL || !NT_SUCCESS(IoCreateDevice(driver, 0, &name, FILE_DEVICE_UNKNOWN,
+             FILE_DEVICE_SECURE_OPEN, FALSE, &g_bridge)))
+-        g_bridge = NULL;
++        { g_bridge = NULL; RecordBridgeStage(31); }
+     else
+         g_bridge->Flags &= ~DO_DEVICE_INITIALIZING;
++      RecordBridgeStage(g_bridge ? 30 : 31);
+ }
+ 
+ static VOID BridgeStop(VOID)
+@@ -1444,6 +1703,7 @@ VOID PollThread(PVOID context)
+                  s.percent100 / 100 != old.percent100 / 100))
+             BatteryClassStatusNotify(g_ext->classData);
+ 
++        const BOOLEAN railLogged = DrainRailLog();
+         if (tick % LOG_EVERY == 0) {
+             if (g_len > LOG_SIZE / 2) {
+                 RtlMoveMemory(g_log, g_log + LOG_SIZE / 4, g_len - LOG_SIZE / 4);
+@@ -1487,6 +1747,8 @@ VOID PollThread(PVOID context)
+                 LogText("\r\n");
+             }
+             SaveLog();
++        } else if (railLogged) {
++            SaveLog();
+         }
+ 
+         if (s.socDeciC >= SHUTDOWN_C * 10 && s.socDeciC < PLAUSIBLE_MAX_C * 10)
+@@ -1831,6 +2093,9 @@ NTSTATUS AddDevice(PDRIVER_OBJECT driver, PDEVICE_OBJECT pdo)
+         return STATUS_NO_SUCH_DEVICE;
+     }
+     g_ext = ext;
++      /* PnP stop/start does not re-run DriverEntry: rebuild the bridge here. */
++      if (g_bridge == NULL) BridgeStart(driver); /* re-create */
++      EnsureI2c5Lock();
+     device->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
+     device->Flags &= ~DO_DEVICE_INITIALIZING;
+     return STATUS_SUCCESS;
+diff --git a/drivers/swhid/swhid.c b/drivers/swhid/swhid.c
+index 735c1eb..8e33624 100644
+--- a/drivers/swhid/swhid.c
++++ b/drivers/swhid/swhid.c
+@@ -266,7 +266,7 @@ static VOID I2c5LockOpen(VOID)
+ {
+     UNICODE_STRING name;
+ 
+-    RtlInitUnicodeString(&name, L"\\BaseNamedObjects\\SwitchWoaI2c5");
++    RtlInitUnicodeString(&name, L"\\KernelObjects\\SwitchWoaI2c5");
+     g_i2c5Lock = IoCreateSynchronizationEvent(&name, &g_i2c5LockHandle);
+ }
+ 

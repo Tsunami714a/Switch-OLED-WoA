@@ -1,0 +1,67 @@
+# Snapdragon WoA 驱动参考要点（来自 MahanYTT/s23-windows-11）
+
+来源：`drivers/s23gpu/`（Adreno 740 的开源 WDDM 2.0 KMD）+
+      `gpu_research/S23_ADRENO740_ARCHITECTURE.md`
+
+## 一、段与光圈（最关键的对照）
+
+```c
+// ddi.c · DXGKQAITYPE_QUERYSEGMENT3
+s->NbSegment = 1;                       // 只声明一个段
+s->PagingBufferSegmentId = 1;
+s->PagingBufferSize = 16 * PAGE_SIZE;    // 64 KB
+d[0].BaseAddress = 0xC0000000;           // 3 GiB
+d[0].Size       = 1 GiB;
+d[0].CommitLimit= 1 GiB;
+d[0].Flags.Aperture     = TRUE;          // 光圈段
+d[0].Flags.CacheCoherent= TRUE;
+d[0].Flags.DirectFlip   = TRUE;
+```
+
+要点：光圈（Aperture）是引擎真正可达的窗口，
+      VideoMemoryBudget 必须 ≤ 光圈大小，否则分配得到但引擎访问不到。
+
+## 二、GPUMMUCAPS
+
+```c
+g->ReadOnlyMemorySupported      = 1;
+g->NoExecuteMemorySupported     = 1;
+g->ZeroInPteSupported           = 1;
+g->CacheCoherentMemorySupported = 1;
+g->PageTableUpdateMode = DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;   // 我们是 GPU_PHYSICAL
+g->VirtualAddressBitCount = 39;
+g->PageTableLevelCount = 3;                                  // 我们是 2
+```
+
+## 三、我们踩到的坑（与上面直接对应）
+
+```
+我们的定义（tegra-x1-wddm/windows/table_segment.h、adapter_abi.h）：
+  TG_GPU_PAGING_APERTURE_BYTES = 1 MiB      ← 光圈只有 1 MiB
+  TG_GPU_MEMORY_BUDGET_BYTES   = 512 MiB    ← 预算 512 MiB
+
+实测：
+  预算 512 MiB → TDR x5，分配 582 次，提交 2656 次，黑屏闪烁
+  预算 1 MiB   → TDR x0，分配 2 次，  提交 273 次，画面出来
+  → 预算 ≤ 光圈时一切正常，反则必然挂死且不报任何故障
+```
+
+修复方向：光圈与预算对齐（当前试 64 MiB / 64 MiB）。
+
+## 四、还没验证的两条
+
+```
+· 是否需要改成单一光圈段（合并表段/扫描输出段）
+· 是否应改用 CPU_VIRTUAL 页表更新模式（我们目前是 GPU_PHYSICAL，
+  由 KMD 自己构造 WFI + SET_REFERENCE 的 push buffer）
+```
+
+## 五、其他值得翻的 Snapdragon 资料
+
+```
+WOA-Project/windows_silicon_qcom_napali    SD845 平台驱动（含 qcdx 二进制与 INF）
+WOA-Project/windows_silicon_qcom_kodiak    SD778G 平台驱动
+MahanYTT/s23-windows-11                    含 s23gpu 开源 WDDM KMD 源码
+kevinshroff/oneplus-open-windows           OnePlus Open (SM8550) WoA 移植
+Gl1ch5555/Adreno-GPU-win                   Adreno + VirtIO-GPU 的 WDDM 方案
+```

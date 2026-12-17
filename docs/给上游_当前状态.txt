@@ -1,0 +1,77 @@
+当前状态交接（供上游判断）
+2026-11-27 23:50
+
+======================================================================
+一、已经确定的事实
+======================================================================
+
+1. UMD 确实被加载
+   ETW image-load 抓到 WindowsSystem32TegraGpuD3DVk.dll
+   umd.log 出现 dllmain:attach / open-native:enter / adapter-info
+
+2. 建卡失败的直接原因
+   UMD 收到的 adapter info: flags=1，要求 3（LUID_VALID|NATIVE_SUBMIT）
+   → tgd3d_entry.cpp 第 194 行的校验失败 → 返回 DXGI_ERROR_UNSUPPORTED
+
+3. flags=1 的来源已定位
+   render_miniport.c:
+     #ifdef TG_GPU_NATIVE_TEST_VERSION  PagingOnly=FALSE
+     #else                              PagingOnly=TRUE
+   step.log 追踪 8750:1 / 8751:1 / 8752:1 与 PagingOnly=TRUE 一致
+   → 说明此前部署的 KMD 是普通版构建
+
+4. 已按 .201 重新构建并部署
+   构建参数含 --native-test-version 201
+   产物字符串核对：TgGpuBootTest201 / BootPermitStatus 两项都存在
+   KMD SHA-256 前缀 0E880BD9D08685E6（319,864 字节）
+
+5. UMD 注册的两个坑（已处理）
+   a) UserModeDriverName 必须是 4 项 REG_MULTI_SZ，DX11 用 [2]
+   b) INF 带 PnpLockdown=1，会在启用设备时按 INF 重写该值，
+      而 INF 指向 DriverStore 里的 tegragpuno3d.dll
+      本机那个文件只有 2,048 字节（占位桩）
+      → 已把真 UMD 覆盖到该路径（原文件备份为 .orig）
+
+======================================================================
+二、当前卡上的配置
+======================================================================
+
+  Start              = 3（开机自动启动）
+  AllowDesktopStart  = 服务键下存在
+  TgGpuBootTest201.bin = 4096 字节，头 DWORD = 1（尚未被消费）
+
+  KMD     319,864 字节  0E880BD9D08685E6   native .201
+  SwBatt   66,936 字节  503703A61C7A5D37   带令牌协议
+  UMD   1,747,832 字节  3C647BD03CD85AB0   真 UMD（非占位桩）
+
+======================================================================
+三、需要上游确认的问题
+======================================================================
+
+Q1. .201 版的一次性许可顺序是否正确？
+    当前做法：
+      - 服务键下创建空键 AllowDesktopStart
+      - 创建 C:\Windows\System32\drivers\TgGpuBootTest201.bin
+        大小 4096，头 DWORD = 1
+    驱动应当读走并把 DWORD 写 0。
+    如果这个路径/键名/校验顺序与实现不符，请指出。
+
+Q2. native .201 版在 StartDevice 里还检查了什么？
+    实测现象：许可键与文件都已就位，但 StartDevice 仍在入口返回失败
+    （step.log 只有 42 → 44 → 481，没有 460），
+    且许可文件未被消费（DWORD 仍为 1）。
+    → 说明失败发生在读取许可之前，或读取方式与我们准备的形式不一致。
+
+Q3. 进程侧的偶发问题
+    多次开机没有出现 w64.cmd 的运行痕迹（devices.txt 的 BOOT 条数不增长），
+    所以目前改用"开机自动启动 + 文件许可"的方式，绕开登录脚本。
+
+======================================================================
+四、已经排除的
+======================================================================
+
+  · VC++ 运行库依赖（UMD 已静态链接，只导入系统 DLL）
+  · 目录权限（C:\swagent 是 Everyone 完全控制）
+  · UMD 未被加载（ETW 明确抓到加载）
+  · 注册表写入丢失 —— 根因是残留挂载点导致 reg load 静默失败，
+    已修正写法并用两个独立进程交叉验证

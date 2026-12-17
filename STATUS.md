@@ -1,0 +1,131 @@
+# 状态快照 — 2026-12-17
+
+> 本文件记录当前运行版本、已验证/待验证内容、已知问题和下一步。
+> **最新一次实验（KMD build38 + switchbattery 1.0.0.25）尚未验证**；不要把它当成已工作的修复。
+
+## 0. 一句话
+
+- GPU/TDR/电池/息屏链路稳定，底座 DP/EDID 链路已打通；
+- 底座目前卡在两个独立点：**外接 display target 未被 Windows 激活** 和 **dock USB hub 不枚举**；
+- 两个修复（KMD build38、switchbattery 1.0.0.25）已编译并 **pending 到卡上**，等待一次“带底座 + HDMI + U盘”的重启验证。
+
+## 1. 版本与部署状态
+
+| 组件 | 版本/构建 | SHA-256 前缀 | 大小 | 状态 |
+|---|---|---|---|---|
+| KMD `tegragpurender` | build37 / v232 | `E70078AB` | 424,352 B | **已验证稳定**（当前基线） |
+| KMD `tegragpurender` | build38 | `BF6CC706` | 424,864 B | **pending，未验证**（含 `recommend_functional` dock 推荐） |
+| `switchbattery` | 1.0.0.23 | `4ACAEA78` | 52,128 B | 最近确认运行 |
+| `switchbattery` | 1.0.0.25 | `BEF94C40` | 54,688 B | **pending，未验证**（HubOn 重发 + Sink 限流 + DbgStage） |
+| `swbatt` | v5 | `EDD739D9` | 40,864 B | 运行（I2C1-off，DP rail 预置） |
+| UEFI | v4（windows-switch + `usb-win11only`） | — | — | 运行；`\tegra210b01_xusb_firmware` 在 FAT 根 |
+
+当前 `ImagePath`：`\SystemRoot\System32\drivers\tegragpurender_v232.sys`。
+
+**Pending 说明**（2026-12-17 23:40 左右暂存）：
+
+- `switchbattery.sys.new9` → `switchbattery.sys`（1.0.0.25，目标备份 `.old7`）；
+- `tegragpurender_v232.sys.new10` → `tegragpurender_v232.sys`（build38，目标备份 `.old9`）；
+- 两组的 pending 目标均已确认不存在；
+- 待用户执行：**插回底座、接底座 AC/HDMI/U盘、整机重启**；
+- 重启后需检查：KMD 是否真正加载 build38（若仍为 build37，执行 `pnputil /restart-device ACPI\SWOA0F01\0` 重载 GPU 后再看）。
+
+**注意**：KMD 是早期加载，`PendingFileRenameOperations` 通常只换磁盘文件，当前启动仍可能加载旧 KMD；switchbattery 1.0.0.25 则会随本次启动加载。若 KMD 仍是旧的，`DockRecFvp*` 不会出现。
+
+## 2. 已验证/已知事实
+
+### 2.1 GPU / 电源 / 电池
+
+- `HardwareStatus=0`、`BootGpuMeasuredKhz=729600`、`BootGpuRailUv=0xc3500`；`tegragpurender` 服务 RUNNING。
+- 电池图标只剩 `Nintendo Switch Battery`（switchbattery）；`ROOT\SWBATT` 不带 BatteryClass。
+- 息屏/休眠关闭：`VIDEOIDLE` AC/DC=0、`STANDBYIDLE` AC/DC=0、`powercfg /hibernate off`。
+- 风扇仍 100%（温度回退 40°C 保护），待接真实温度。
+
+### 2.2 底座 DP / 协议 / EDID（底座在场时的快照）
+
+```
+DockStatus=0
+DockBatteryValid=1, DockProvider=1, DockCallbackMode=1
+DockOpenStatus=0
+DockLastStatus=0xc0000185     ← 旧失败残留，仅 poll_port failed 分支写
+DockQueryAddress=0x8000000c, DockQueryValue=0x3c004
+DockClaimStatus=0
+DockHpdRead1/2=0, DockHpdValue=0x170
+DockSmmuRead=0, DockSmmuValue=0xffffffff   (视为无所有权放行)
+DockAsidRead=1, DockAsidValue=0
+DockDpEnable=0, DockClockResult=0, DockAuxResult=0
+DockHpd=1, DockAuxReady=1
+DockCapsResult=0, Caps0=0x12, Caps1=0x14, Caps2=0xc4, Caps14=0x4
+DockPowerRead=0, DockSinkPower=0
+DockEdidResult=0, DockDiscoverMask=3
+DockConnected=1, DockModes=3
+DockNotified=1, DockNotifyChildStatus=0
+```
+
+- 外接显示器：`DISPLAY\PHLC39E\...\UID1`，`Generic Monitor (24E2G2200)` **Started**。
+- 集成屏：`DISPLAY\Default_Monitor\...\UID0`，`Integrated Monitor` **Started**。
+- 无底座时：`DockHpd=0`，`PHLC39E` Disconnected。
+
+### 2.3 底座显示未激活（待验证修复）
+
+- OS 只提交集成 target0：`DockSetTargetActive=1`、`DockSetTargetTarget=0`、`DockSetTargetExternal=0`、`DockSetTargetMode=0`、`DockSetTargetResult=0`、`DockSelected=0`、`DockLinkTrained=0`。
+- KMD 从未收到 `TgGpuDockSetTarget(target=1)`；Win+P/DisplaySwitch 看不到/切不到外接。
+- root cause（`dock-display` 子智能体）：`panel_vidpn.c:406` 的 `recommend_functional` 无条件返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`，不填 `hRecommendedFunctionalVidPn`；HPD 后 OS 没有包含 target1 的 functional VidPn。
+- build38 修改：在 `recommend_functional` 中：
+  - `dock = TgGpuDockConnected(adapter)`；
+  - `target = dock ? adapter->Dock.Target : adapter->Panel.Boot.TargetId`；
+  - `mask = dock ? TgGpuDockModes(adapter) : 0`；
+  - 用现有 `add_source`/`add_target`，再 `pfnGetTopology` → `pfnCreateNewPathInfo` → `pfnAddPath`；
+  - 新增 trace：`DockRecFvp`、`DockRecFvpReason`、`DockRecFvpDock`、`DockRecFvpTarget`、`DockRecFvpMask`、`DockRecFvpStatus`。
+- 预期（若成功）：`DockRecFvp=1`/`Status=0`、`DockSetTargetExternal=1`、`DockSetTargetTarget=1`、`DockSetTargetMode=1|2`、`DockSelected=1`、`DockLinkTrained=1`；Philips 出图。
+- 已知限制：单 source，仅推荐外接单屏，不支持 Extend 双屏；**禁止**在 `open_port`/`d->Gate` 内停面板（build28/29 BSOD 教训）。
+
+### 2.4 底座 USB hub 不枚举（待验证修复）
+
+- 现象：`DockPhase=10`、`DockConfigured=1`、`DockHubReady=1`、`DockNintendo=1`、`DockLanes=2`、`DpAltUp=1`；但 `VID_057E&PID_200C` **Disconnected**、`USB\VID_0000&PID_0002` **Problem 43**；无 U盘。
+- 唯一一次 hub Started：switchbattery 1.0.0.19，20:13:30（DP 线接着）；20:19:36 拔 DP 线后同一驱动下变 Disconnected；之后 1.0.0.20/21/23 多轮底座重启未再 Started。
+- root cause（`dock-usb` 子智能体）：HubOn 只在进入 `SwDockReady` 前发一次；Ready 后 `SwDockTick` 只读 0x18，无重发；DP/HPD 掉线后 dock 关 hub，恢复后无重使能。`DockHubReady=1` 只代表 `HubOn` ack + `hub_ready=!old_hub`，不代表 USB 枚举。
+- 1.0.0.25 修改：
+  - `SwBatDockPoll` 在 `SwDockReady` 每约 5s（10 个 500ms poll）重新进入 `SwDockHubDelay`：
+    - `phase=SwDockHubDelay`、`not_before=Now+100`、`deadline=Now+5000`（必须重置 deadline，`SwDockTick` 在 dispatch 前检查 deadline）；
+    - trace `DockHubResend`（递增计数）；
+  - 每 poll trace `DockOldHub`；
+  - Sink 转换先调用 `SwBatConfigureSink`（对齐 WinX 先设 3000mA 限流），失败则 `DockInputDone=FALSE` 以便 Ready 重试。
+- 预期（若成功）：`DockHubResend` 递增、`DockOldHub=0`、`VID_057E&PID_200C` hub Started、`Generic USB Hub` Started。
+- 上游对照：`bm92_dock.h` 与 WinX `11f0045` 仅 Aula lanes 不同（本地 2、上游 4）；`HubOn`/`SwDockHub` 状态机相同；`mesa-switch-woa` README 把 dock/DP output 列为 unresolved；`windows-switch` README 把 dock 列为待测。
+
+### 2.5 直插 U盘（OTG）
+
+- 未通；当前直插：`UsbcState=0`、`UsbcStartState=0`、`UsbcBqReg01=0x10`、`UsbcStatus1=0x4580`、`UsbcStatus2=0`、`UsbcDataRole=2`。
+- 1.0.0.21 的 `SwBatUsbPortInit` 读到 `PD_CONFIG1` 的 `SPDSRC=0xc0e0`，写不进去；1.0.0.23 改为 best-effort；`UsbPortPmicStatus=0`、`UsbPortSrcStatus=0xc0e0`；`UsbPortReady` 未出现。
+- 1.0.0.24/25 加了 `DbgStage`（1..10 EvtPrepare、20..22 UsbcStart、30..34 UsbPortInit、40 Poll），待下一次直插测试定位。
+- `swbatt` 的 port power 旧路径因 I2C1-off 停用；当前 host OTG 逻辑在 switchbattery 中但未触发。
+
+## 3. 已知风险/限制
+
+- 底座不能热插拔；重插后 LED 灭、状态残留，必须重启。
+- KMD 早期加载；pending 后可能要 GPU 重启/离线换卡才生效。
+- pending 目标文件已存在会导致整组改名失败（`.old4` 教训）。
+- `switchbattery` 是 PnP 驱动，`sc stop` 返回 1052；`pnputil /restart-device` 曾挂起。
+- `xHCI` 重启可能挂起。
+- SSH 在 session 0；Win+P/DisplaySwitch/SetDisplayConfig 需 session 1，且本次未触发 target1。
+- 面板切换不能在 `open_port`/`d->Gate` 内做（build28/29 BSOD）。
+- 风扇 100%；温度回退 40°C 保护。
+- 外接显示仅支持单屏（Extend 双屏未实现）。
+- 直插 U盘 OTG 未通。
+- 待发布内容已脱敏；`SwitchWOA` 作为产品/证书/回调名保留；详细脱敏见 `REDACTION.md`。
+
+## 4. 下一步
+
+1. 带底座 + HDMI + U盘整机重启，检查：
+   - `certutil -hashfile C:\Windows\System32\drivers\tegragpurender_v232.sys SHA256` 是否 `BF6CC706...`（build38）；
+   - `switchbattery.sys` 是否 `BEF94C40...`（1.0.0.25）；
+   - KMD 参数 `DockRecFvp*`、`DockSetTargetExternal`、`DockSelected`、`DockLinkTrained`；
+   - switchbattery 参数 `DockHubResend`、`DockOldHub`、`DockPhase`、`DockHubReady`；
+   - USB `VID_057E` 是否 Started、Monitor 是否 Started、Philips 是否出图。
+2. 若 KMD 未加载 build38：`pnputil /restart-device ACPI\SWOA0F01\0` 后再查。
+3. 若 `DockRecFvp` 不存在：查 HPD/notify 时序与 `QueryChildStatus`；若存在但 target 仍 0：考虑在推荐中 pin preferred mode（`id=2`）或查 `is_supported`/`validate_commit`。
+4. 若 `DockHubResend` 递增但 hub 仍不枚举：改为 HPD 感知重发/DP 后重发，检查 `old_hub`/HubOn ack、必要时的 dock 复位序列。
+5. 直插 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定（`UsbPortSrcStatus=0xc0e0`、`UsbPortReady` 未出现）。
+6. 风扇接真实温度。
+7. 新建 GitHub 公开仓库 `Switch-OLED-WoA` 并 push（本地整理已完成；待 owner/URL/凭据）。

@@ -1,0 +1,59 @@
+NVK / tgd3d Windows ARM64 构建环境勘察记录
+生成时间：2026-11-27 06:05
+
+一、结论
+
+作者支持的构建路径是 Linux + MSYS2（build-unified.sh 明确要求 MSYS2）。
+我们尝试的是另一条路：Windows 原生 + clang-cl。目前 configure 走到 90% 卡住，
+根因是缺少 MSVC 的 ARM64 运行库（msvcrt.lib / oldnames.lib），
+而 VS Installer 的静默安装失败（exit=1，日志报 'Didn't find any channel feed'）。
+
+二、已就绪（Windows 侧）
+
+  clang 23.1.6 + clang-cl + lld-link + llvm-lib + llvm-rc   D:\tools\llvm\bin
+  meson 1.12.1 + ninja                                      pip 安装
+  Python 3.12 + packaging + setuptools + mako               pip 安装
+  Rust 1.100 + aarch64-pc-windows-msvc target               rustup
+  bindgen 0.73.2 + libclang                                 cargo install
+  交叉文件  H:\switch-woa\mesa-build\aarch64-windows.txt
+
+三、缺失
+
+  MSVC v143 ARM64 工具集（lib\arm64\msvcrt.lib 等）
+    - VS Installer 需要交互式或正确 channel 参数
+    - 手动下载 URL: https://aka.ms/vs/17/release/vs_BuildTools.exe
+    - 组件 ID: Microsoft.VisualStudio.Component.VC.Tools.ARM64
+
+  Windows SDK ARM64 里有：
+    D:\tools\kits\10\Lib\10.0.26100.0\ucrt\arm64   （ucrt.lib, libucrt.lib）
+    D:\tools\kits\10\Lib\10.0.26100.0\um\arm64     （ntstc_msvcrt.lib, ntstc_libcmt.lib）
+  缺的是这两个转发库：msvcrt.lib、oldnames.lib
+
+四、configure 现状
+
+  meson setup 走到 mesa/meson.build:1601
+  ERROR: C shared or static library 'atomic' not found
+
+  原因是 64 位原子操作那个链接测试失败（因为缺 CRT 导致任何链接都失败），
+  mesa 因此认为需要 -latomic，而 Windows 上没有这个库。
+  只要 CRT 齐了，这个测试会通过，configure 就能继续。
+
+五、三条可选路线
+
+  A. 装好 MSVC ARM64 工具集（最直接）
+     用 vs_BuildTools.exe 手动安装组件，或修好静默安装的 channel 参数
+
+  B. 走作者的 MSYS2 路线
+     在 Windows 装 MSYS2，用 build-unified.sh；但该脚本是 Horizon 目标，
+     要改成 Windows 目标需要额外工作
+
+  C. 自建 shim 库
+     生成空的 msvcrt.lib / oldnames.lib，同时显式链接 ucrt.lib
+     可行但后面可能出现更多链接错误
+
+六、另一个独立方向
+
+  作者的实机状态（见 tgd3d/README.md）显示：
+    原生 D3D 桌面尚未通过验收，DWM 能创建设备但 Present 失败
+    他们目前实机仍关闭 UMD
+  所以即使 UMD 编出来，也不保证能直接得到可用桌面。

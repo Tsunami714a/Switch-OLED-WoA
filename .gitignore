@@ -1,0 +1,51 @@
+# keys / certificates
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+id_ed25519*
+known_hosts*
+
+# binaries / artifacts
+*.sys
+*.dll
+*.exe
+*.efi
+*.obj
+*.lib
+*.pdb
+*.zip
+*.7z
+*.rar
+*.img
+*.bin
+*.fd
+*.rom
+*.dmp
+*.iso
+*.wim
+*.msi
+
+# logs / big evidence
+*.log
+logs/
+evidence/
+backup/
+dumps/
+downloads/
+uploads/
+firmware/
+card/
+card-files/
+tools/
+win/
+wsl/
+switchroot/
+repos/
+build/
+
+# local scratch
+*.tmp
+*.bak
+*~

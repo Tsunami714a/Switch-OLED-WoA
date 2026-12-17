@@ -1,0 +1,78 @@
+关于我们这边的代码改动（可直接转给 up）
+
+一、总量
+  分支 tgd3d-vulkan @ 68c4dd319f
+  41 个文件，+1069 / −118 行
+
+  按用途分：
+    契约缺陷修复     约 150 行   ← 建议进上游
+    本地 bring-up    约 300 行   ← 环境差异，需讨论
+    诊断插桩         约 500 行   ← 临时，验证完会删
+    测试更新         +49 / −7
+    构建链适配       +47 / −7（mesa 侧 8 个文件）
+
+  换句话说：新增代码里将近一半是「让我们看得见发生了什么」的诊断设施，
+  真正改变驱动行为的只有约 150 行。
+
+
+二、四处契约缺陷（在我们这台机器上 100% 触发）
+
+  ① DxgkDdiQueryChildRelations 谎报槽位
+     代码要求 2 个 DXGK_CHILD_DESCRIPTOR 的空间，却只填 1 个；
+     dxgkrnl 通常只给 1 个位置，于是永远返回 STATUS_BUFFER_TOO_SMALL，
+     子设备（面板）永远建不出来。
+     修法：只要求 1 个，只写 1 个。位置：windows/panel.c
+
+  ② 三个查询类回调依赖运行时状态
+     QueryChildRelations / QueryChildStatus / QueryDeviceDescriptor
+     都以 Panel.Dc.owned 为门槛。查询类 DDI 必须无状态——
+     dxgkrnl 会在 StartDevice 之前就来问。
+     修法：去掉门槛，改为宽容匹配 uid 并记录实际 uid。位置：windows/panel.c
+
+  ③ DRIVERCAPS 在表段创建前被拒绝
+     能力查询被 !e->Tables 拦住，返回 STATUS_DEVICE_NOT_READY。
+     dxgkrnl 在 StartDevice 之前就问 DRIVERCAPS，拿不到就判定适配器不可用。
+     修法：DRIVERCAPS 无条件回答，其余类型仍按表段就绪判断。位置：windows/query.c
+
+  ④ 能力结构体按编译期大小硬校验
+     WDDMDEVICECAPS / DRIVERCAPS / PHYSICALADAPTERCAPS 三处都要求
+     目标系统提供与 WDK 26100 头文件完全相同的结构体大小；
+     22631 运行时给的结构体更小，于是静默失败。
+     修法：按 min(系统给的, 头文件) 拷贝，其余清零。位置：windows/query.c
+
+
+三、已整理成补丁
+
+  基于上游最新 HEAD，在 --display 构建下用 /W4 /WX 编译通过：
+    0001-wddm-answer-DRIVERCAPS-before-the-table-segment-exists.patch
+    0002-wddm-report-the-child-list-without-the-panel-ownership-gate.patch
+  附带英文 PR 说明，含 DDI 追踪证据链。
+
+
+四、不属于上游的部分（说明清楚，避免误会）
+
+  · 四处崩溃是我们自己的插桩造成的，已修，不是上游问题：
+      DIRQL 上下文写注册表      → IRQL_NOT_LESS_OR_EQUAL
+      PMIC 路径做文件 I/O       → INVALID_PROCESS_ATTACH_ATTEMPT
+      刷盘线程未随驱动回收      → 0xCE（用 3.8GB 转储 + PDB 定位）
+  · 资源合成、PMIC 桥、11 个内存窗口映射属于我们这套引导链
+    （hekate → ATF → EL2 shim → NintendoSwitchPkg）的差异。
+
+
+五、构建链适配（mesa 侧，8 个文件 +47 行）
+
+  · src/util/u_atomic.h        补 clang 的 _interlocked* 映射
+  · src/nouveau/nvdec/nvdec.h  small/hd 改名（small 是 Windows 宏）
+  · src/nouveau/tgd3d/*.cpp    两处窄化转换加显式 cast
+  · meson.build / clc/meson.build  允许无 CL 驱动时仍构建 mesa_clc
+  · build_icd.py               补 --native-file（构建机需要 rustc）
+
+  这些只影响 Windows + MSVC 风格工具链，Linux 构建不受影响。
+
+
+六、Windows 原生工具链的坑（共 24 条，已整理）
+
+  LLVM 23.1.6 / SPIRV-LLVM-Translator 23.1.3 / SPIRV-Tools 2024.4
+  SPIRV-Headers 3f17b2af / llvm-mingw 20261117 / Rust 1.100(gnullvm)
+  版本必须严格对齐，差一个就是新一轮问题。
+  需要的话我可以把 24 条完整清单（症状→根因→修法→验证）发出来。

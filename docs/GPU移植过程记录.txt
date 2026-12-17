@@ -1,0 +1,245 @@
+Switch OLED 原生 Windows 11 —— GPU 移植过程记录
+
+记录时间：2026-11-26 至 2026-11-27
+硬件：Nintendo Switch OLED，型号 HEG-001，SoC T210B01（Mariko/Aula）
+存储：SanDisk Extreme 1TB microSD，分两区：p1 FAT32 679.7GB，p2 NTFS 274.9GB
+系统：Windows 11 ARM64 23H2 22631，CPU 4x Cortex-A57，内存 4GB
+
+一、引导链
+
+hekate（l4t=1）
+  -> wp11/bl31.bin    ARM Trusted Firmware（EL3）
+  -> wp11/bl33.bin    EL2 shim + 打过补丁的 NintendoSwitchPkg UEFI
+  -> UEFI（EL1）
+  -> EFI/Boot/BOOTAA64.EFI
+  -> BCD -> winload.efi
+
+SD 卡在 Windows 侧没有现成驱动，处理方式是在 ACPI 中声明为标准 PNP0D40
+（SD Host Controller），由系统内置的 sdbus/sdstor/sdport 接管，不需要自制 miniport。
+
+机器没有 RTC，开机时间从 2022 年附近开始。开机脚本第一步用 Set-Date 把时间
+设到合法值，否则驱动签名会被判为未生效。
+
+二、驱动来源与构建
+
+内核驱动取自 mesa-switch-woa 的 tegra-x1-wddm，该目录有两套构建：
+  MCDM（Class=ComputeAccelerator）为计算加速器
+  WDDM（Class=Display）为显示适配器
+
+构建命令形如：
+  python tegra-x1-wddm/tools/build.py --wdk-include <WDK> --sdk-include <SDK>
+    --out <输出目录> --display --gr-firmware <固件目录> --acr-firmware <固件目录>
+
+WDK 26100 的头文件与 22631 运行时存在结构体大小差异，后文单独处理。
+
+三、第一次把 GPU 跑起来
+
+初始状态：驱动能加载，但 AcquireResources 返回 0xC000000D。
+
+用注册表打点逐步缩小范围，记录写在
+HKLM/SYSTEM/CCS/Services/tegragpurender/Parameters 下。
+
+定位结论：DxgkCbMapMemory 只能映射系统已分配给该设备的资源，而固件的 _CRS
+只声明了 3 个窗口，其余 8 个窗口未分配，因此调用失败。
+
+改动：resources.c 为缺失窗口合成描述符；DxgkCbMapMemory 失败时改用
+MmMapIoSpace 直接映射固定物理地址，并用 KernelMapped 位图记录来源，
+释放路径据此区分 unmap 方式。
+
+同时放宽 adapter.c 中的 Dxgk 结构体大小校验（WDK 26100 的 sizeof 大于运行时的 480）。
+
+首次成功时的数据：
+  Stage              = 8
+  HardwareStatus     = 0
+  BootGpuTargetKhz   = 729600
+  BootGpuMeasuredKhz = 729600
+  BootGpuRailUv      = 800000
+
+即供电轨、时钟、复位均由驱动自行编程并经回读校验。PMIC 通过
+\Device\SwitchBacklight 桥接访问，一次开机约一千次往返。
+
+四、桥接设备导致的蓝屏
+
+现象：KMODE_EXCEPTION_NOT_HANDLED，故障模块 swbatt.sys，参数 1 恒为 0xC0000005，
+参数 2 每次不同。
+
+排查：驱动在 open_bridge_internal 中对桥接设备文件对象调用
+IoRegisterPlugPlayNotification，该调用会让 PnP 管理器向桥接设备发 PnP IRP。
+
+根因在 swbatt：桥接设备由 IoCreateDevice(driver, 0, ...) 创建，设备扩展为 0 字节，
+而 DispatchPnp 与 DispatchPower 没有 if (device == g_bridge) 保护，直接读
+device->DeviceExtension 并解引用 ext->lower，读到越界内存。
+
+处理：驱动侧不再注册该 PnP 通知，代价是失去桥接设备热插拔感知，请求失败时
+自动重开桥。上游可用的修法是在这两个分发函数开头加桥接判断。
+
+五、显示适配器的合规性修正
+
+问题：设备能以 Display 类启动，分辨率也能报出 720x1280，但系统从不调用
+CommitVidPn，因而从不真正切换到这块适配器。
+
+逐项定位，三处问题的共同点都是把硬件状态当成查询门槛：
+
+1) query_children 在 Dc.owned 为假时返回 STATUS_DEVICE_NOT_READY。规范要求
+   子设备列表与硬件状态无关，连接状态由 QueryChildStatus 表达。移除门槛后
+   监视器相关回调开始被调用。
+
+2) query_device_descriptor 与 recommend_monitor_modes 同样以 Dc.owned 为门槛。
+   移除后 MonDescCalls、MonModesCalls 从 0 变为 1。
+
+3) query.c 的 DRIVERCAPS 用 e->Tables->Scanout.Handle != NULL 判断是否显示适配器。
+   该句柄在面板接管时才创建，而能力查询发生在适配器初始化阶段，因此恒为假，
+   适配器被当作纯计算卡（ComputeOnly=TRUE）。显示构建中改为常量 TRUE。
+
+另补一处 PagingOnly：非测试构建默认 TRUE，而 Present 的窗口路径遇到 PagingOnly
+直接返回 STATUS_NOT_SUPPORTED。显示构建改为 FALSE。
+
+六、显示资源与固件
+
+GPU0 的 _CRS 需要 11 个内存窗口、LIC、POST 帧缓冲、Display A，以及三个中断
+（189 stall、190 nonstall、105 Display A）。
+
+用正规补丁路径重新构建固件后，驱动内部实测确认资源到位：
+  RsrcIntrCount  = 3
+  RsrcMemCount   = 2047（0x7FF，11 个窗口全部存在）
+  RsrcLicFromFw  = 1
+  RsrcPostFb     = 1
+
+固件版本与哈希：
+  bl33-vsmall-confirmed.bin  FCBDF93A5D12  仅 3 窗口 2 中断，安全版
+  bl33-gdisp.bin             B02ABF156BD7  完整面板资源
+  bl33-gpu8.bin              2C288F8484    11 窗口 + LIC，无显示资源
+
+注意：带 gdisp 固件而驱动禁用时，POST 帧缓冲归 GPU0，基本显示驱动失去缓冲，
+欢迎界面会黑屏。因此 gdisp 必须与显示驱动同时启用。
+
+七、UMD 缺失
+
+用 dxdiag 采集系统侧判断，得到明确报告：
+  The file C:\Windows\System32\tegragpuno3d.dll is not digitally signed
+  There is a problem with Tegra X1 (GM20B) device
+  graphics device driver error code 32
+
+tegragpuno3d.dll 是驱动包内的占位 UMD（所有 OpenAdapter 均返回不支持），
+此前既未安装到 System32，也未在显示类实例键中注册 UserModeDriverName。
+该注册动作本应由 INF 的 UmdRegistration 完成，而 pnputil 安装曾因签名问题失败，
+这一步被跳过。
+
+处理：拷贝 DLL 到 System32，用测试证书签名，在
+HKLM/SYSTEM/CCS/Control/Class/{4d36e968-...}/0000 写入 UserModeDriverName（4 项），
+并确认证书已在 Root 与 TrustedPublisher，BCD 中 testsigning 与 nointegritychecks 均为 Yes。
+
+八、队列与呈现路径的观测
+
+为判断卡在哪一层，在驱动内加入计数器，写在 Parameters 键下。关键数据：
+  WorkerStart = 1、WorkerLoop = 1、WorkerWake = 1
+  WqSubmit    = 1、WqStage    = 7
+  SubmitCalls = 1
+  MpoCalls    = 1、MpoFlipStatus = 0、MpoW/H/Pitch = 720/1280/2880、MpoRot = 1
+  DdiPresent  = 1、PresentPath = 302（Blt 路径，带 DMA 缓冲）
+  VidIsSupported/EnumModes/SetTimings/SourceVisibility 各 1 次
+  CommitVidPn = 0（始终未调用）
+
+WqStage = 7 表示队列完整执行：映射检查、激活引擎、提交、GPU 栅栏、退休、
+CPU 栅栏、通知完成，七步全部走完。
+
+结论：GPU 命令确实执行了，翻转也成功返回过一次，但系统只提交一次呈现便停止，
+且 CommitVidPn 从未发生。
+
+九、插桩自身造成的三处故障
+
+1) 在 DIRQL 上下文调用注册表 API
+   control_interrupt 经 DxgkCbSynchronizeExecution 执行于 DIRQL，其中加入的
+   RtlWriteRegistryValue / ZwFlushKey 非法，产生 IRQL_NOT_LESS_OR_EQUAL。
+
+2) 在 PMIC 请求路径写文件
+   trace_pmic 用 ZwCreateFile 写 C:\swagent\pmic.log，该路径可能在 DISPATCH
+   或更高 IRQL 运行，触发 INVALID_PROCESS_ATTACH_ATTEMPT（0x5）。
+
+3) 内存转储分析
+   BUGCHECK_CODE: 5，FAILURE_BUCKET_ID: CORRUPT_MODULELIST_0x5，
+   MODULE_NAME: Unknown_Module。即内核模块链表被破坏，调试器无法定位故障模块。
+   根因仍是插桩在错误上下文执行 I/O 与手工字符串拼接。
+
+这三次崩溃与显示逻辑无关，全部由诊断代码引起。结论：内核侧插桩只能写内存，
+文件与注册表操作必须放到 PASSIVE 线程或用户态。
+
+十、回退后的对照实验
+
+a5：面板与 VidPN 两个文件完全回退到原作者版本，只保留六处实质修复，不加载 UMD。
+    结果：冻结在 Windows 标志，无崩溃。
+
+b1：在 a5 基础上关闭翻转支持（caps.FlipCaps.FlipOnVSyncMmIo = 0，MPO 翻转不编程），
+    强制走拷贝呈现；插桩置空；不注册 UMD。
+    结果：画面花屏并出现闪烁的小点。
+
+闪烁说明面板内容在变化，即呈现路径确实在工作，但扫描输出与写入目标不匹配。
+这个现象比冻结更接近问题：拷贝写入了错误的缓冲，或扫描地址没有随呈现更新。
+
+十一、当前状态
+
+可用：从 SD 卡启动 Windows 11、桌面、触摸、电池、手柄、SD 卡存储。
+已达成：GPU 上电运行（729.6MHz / 0.8V）、显示适配器注册（Class Display、720x1280）、
+        面板接管、GPU 命令队列完整执行、翻转接口成功返回一次。
+未达成：显示内容稳定更新；CommitVidPn 从未建立。
+
+当前卡上的安全配置：
+  wp11/bl33.bin = bl33-vsmall-confirmed.bin
+  tegragpurender 与 tegragpuprobe 的 Start 均为 4（禁用）
+  agent/gpu 下无任何 flag
+
+十二、下一步三个方向
+
+1) 拷贝呈现的地址一致性
+   确认 TgGpuResolveScanoutAddress 解析出的物理地址与 Present 拷贝的目标一致，
+   以及 DxgkDdiPresent 的 Blt 是否真正写入 DC 正在扫描的那块缓冲。
+   这是 b1 花屏现象的直接线索。
+
+2) 翻转完成通知
+   Display A 的中断（GSI 105）是否真正触发，至今没有拿到非零证据。
+   若硬件中断不来，翻转完成只能软件模拟，而软件模拟必须满足 DXGK 的两段式通知
+   语义（NotifyInterrupt -> DPC -> NotifyDpc），难点在上下文约束。
+
+3) 真正的 UMD
+   现有 tegragpuno3d.dll 是占位实现，DWM 只能走 WARP 软件渲染，约 10 到 20 FPS。
+   要得到可用桌面需要 mesa 的 NVK/tgd3d。已有 meson 1.12.1、ninja、rustc 1.75、
+   mesa 源码（含 src/nouveau 与 Rust wraps）；缺 Vulkan-Headers/Loader 与交叉编译配置。
+
+十三、文件清单
+
+H:\switch-woa\dw\
+  bl33-vsmall-confirmed.bin   安全固件
+  bl33-gdisp.bin              显示固件
+  bl33-gpu8.bin               11 窗口固件
+
+H:\switch-woa\build\
+  kmd-79\                     渲染驱动 0.1.0.79
+  kmd-display2\kit\           显示驱动（当前源码状态）
+  kmd-probe-v101\             探针驱动
+  perf\performance-check.exe  探针测试工具
+
+H:\switch-woa\docs\
+  Switch-OLED-Windows11-项目总报告.md
+  Switch-OLED-Windows11-GPU-进度报告.md
+  2026-11-26-gpu-bringup.md
+
+卡上控制文件：agent/gpu/ 下的 hold.flag、switch.flag、display.flag、probe.flag，
+包装器为 agent/w64.cmd，由计划任务以 SYSTEM 身份执行。
+
+十四、代码改动量
+
+相对原作者版本：
+  panel_scanout.c    +199 -17（后已回退为原版）
+  resources.c        +105 -11
+  platform_io.c      +68  -1
+  worker.c           +49  -6
+  panel.c            +38  -7
+  query.c            约 +10
+  platform_adapter.c +23  -4
+  reset_backend.c    +14  -7
+  adapter_reset.c    +5   -0
+  合计               +544 -54
+
+其中属于必要修复的：资源合成与内核映射、结构体大小校验放宽、IoStatus 两处清零、
+worker 停止与调度门超时、三处 WDDM 合规、PagingOnly。其余为插桩，已撤除或改为
+内存环形缓冲。
