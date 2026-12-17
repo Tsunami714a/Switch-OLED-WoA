@@ -4,6 +4,7 @@
 #include "query.h"
 #include "reset_backend.h"
 #include "submit_ddi.h"
+extern void TgGpuRecordValue(const char *,long);
 #ifdef TG_GPU_NATIVE_TEST_VERSION
 #include "native_start_test.h"
 #endif
@@ -214,8 +215,21 @@ static NTSTATUS set_power(PVOID context,ULONG uid,DEVICE_POWER_STATE state,POWER
     PAGED_CODE();
 #ifdef TG_GPU_PANEL_WDDM
     TG_GPU_ADAPTER *a=context;
-    if(a&&TgGpuDockTarget(a,uid))
-        return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,state==PowerDeviceD0);
+    if(a&&TgGpuDockTarget(a,uid)) {
+        /* F8: never activate the dock outside a VidPN; D3 is always safe, and
+         * D0 only resumes a target the OS actually selected and that is still
+         * connected. A disconnected D0 must not fail (undock/reboot window). */
+        TgGpuRecordValue("DockPowerState",(long)state);
+        if(state!=PowerDeviceD0) {
+            if(InterlockedCompareExchange(&a->Dock.Selected,0,0))
+                (VOID)TgGpuDockSetTarget(a,uid,0,FALSE);
+            return STATUS_SUCCESS;
+        }
+        if(InterlockedCompareExchange(&a->Dock.Selected,0,0)&&a->Dock.DesiredMode&&TgGpuDockConnected(a))
+            return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,TRUE);
+        TgGpuRecordValue("DockPowerD0Skip",1);
+        return STATUS_SUCCESS;
+    }
     if(a && a->Resources.AulaBrightness && a->Panel.ChildReported && uid==a->Panel.Boot.TargetId)
         return TgGpuPanelSetTargetActive(a,state==PowerDeviceD0);
 #endif

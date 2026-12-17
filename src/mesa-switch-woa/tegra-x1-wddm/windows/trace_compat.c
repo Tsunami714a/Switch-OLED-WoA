@@ -195,12 +195,23 @@ void TgGpuResetTripwires(void)
         "PanelRes", "PanelRegs", "PanelSeg", "PanelAcq", "PanelSync", "PanelDc",
         "PanelBootW", "PanelBootH", "PanelBootPitch", "PanelBootFmt",
         "PanelBootBase", "PanelBootTarget", "PanelBootAcpi",
+        "KmdBuild", "BootId",
+        "DockRecFvp", "DockRecFvpReason", "DockRecFvpDock", "DockRecFvpTarget",
+        "DockRecFvpMask", "DockRecFvpStatus", "DockRecFvpStep",
+        "SetTimingsPathCount", "SetTimingsActiveCount", "SetTimingsActiveTarget",
+        "SetTimingsDeactivateStatus",
+        "DockLinkFailures", "DockLinkRetryMs", "DockLinkBackoff",
+        "DockSetTargetMappedMode", "DockPowerState", "DockPowerD0Skip",
+        "ChildIndicated",
     };
     ULONG i;
     /* Bypass the first-occurrence cache on purpose: these names are distinct
      * literals from the call sites, and they must not consume its budget. */
     for (i = 0; i < RTL_NUMBER_OF(names); i++)
         write_named_raw(names[i], TG_TRIPWIRE_UNSET);
+    /* F14: identify the image and this boot without relying on DriverVersion. */
+    write_named_raw("KmdBuild", 39);
+    write_named_raw("BootId", (long)(KeQueryInterruptTime() / 10000000ULL));
 }
 
 /* Submission and present paths run this on their first transaction, possibly

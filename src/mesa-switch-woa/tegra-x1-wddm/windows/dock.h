@@ -51,6 +51,8 @@ typedef struct _TG_GPU_DOCK {
     ULONGLONG DpTime,DpRetryTime;
     UCHAR SinkPower;
     ULONG Target,ModeMask,EdidBytes,ActiveMode,DesiredMode,ProviderQueryFailures;
+    ULONG LinkFailures;
+    ULONGLONG LinkRetryAfter;
     UCHAR Edid[TG_DOCK_EDID_BYTES];
     TG_DOCK_FLIP Pending,Displayed;
     struct tg_dock_clock Clock;
