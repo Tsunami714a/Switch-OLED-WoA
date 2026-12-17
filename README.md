@@ -1,3 +1,6 @@
+> **你在找 Switch Lite 的适配项目吗？请看这里：**
+> [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)
+
 # Switch OLED WoA
 
 Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 的驱动移植与底座（Dock）bring-up 工作记录。
