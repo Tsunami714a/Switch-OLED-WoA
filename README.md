@@ -5,7 +5,7 @@
 
 Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 的驱动移植与底座（Dock）bring-up 工作记录。
 
-> 本目录是本地整理稿，**尚未 push**；所有敏感信息已脱敏，详见 `REDACTION.md`。
+> 已发布到 GitHub：https://github.com/Tsunami714a/Switch-OLED-WoA ；所有敏感信息已脱敏，详见 `REDACTION.md`。
 
 ---
 

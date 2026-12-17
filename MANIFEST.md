@@ -1,7 +1,7 @@
 # Publish manifest
 
 This repository is a curated text/source snapshot of the local `F:\switch-woa` workspace.
-It was generated locally and **has not been pushed**.
+It was generated locally and published to `https://github.com/Tsunami714a/Switch-OLED-WoA`.
 
 Included:
 - `docs/` — historical project reports and technical notes (markdown/text)

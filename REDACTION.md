@@ -46,6 +46,6 @@
 
 ## 4. 发布状态
 
-- 本地 staging：`F:\switch-woa\publish\Switch-OLED-WoA`（git 仓库，`main` 分支，**无 remote、未 push**）；
-- 目标 GitHub 仓库：`Switch-OLED-WoA`（新建公开仓库；建议 owner `ruje0504-2`，已查 404 未占用）；
-- 推送前需要：确认 owner/仓库 URL、确认许可证（MIT/CC-BY-4.0 或其它）、确认 commit 作者身份。
+- 本地 staging：`F:\switch-woa\publish\Switch-OLED-WoA`（git 仓库，`main` 分支）；
+- 已发布 GitHub 仓库：`https://github.com/Tsunami714a/Switch-OLED-WoA`（Public；remote 指向该地址）；
+- 仍需确认：许可证（MIT/CC-BY-4.0 或其它）与 commit 作者身份。
