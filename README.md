@@ -61,14 +61,17 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 Switch-OLED-WoA/
 ├─ README.md            本文件
 ├─ STATUS.md            当前版本、已验证/待验证状态、已知问题与下一步
+├─ DRIVER_SOURCES.md    驱动源码清单、上游出处、提交/修改点与许可证
 ├─ NOTICE.md            上游来源、参考与许可证说明
 ├─ REDACTION.md         脱敏规则、排除项、发布清单
 ├─ MANIFEST.md          自动生成的收录/排除说明
+├─ LICENSES/            Mesa MIT、GPL-2.0 等许可证文本
 ├─ docs/                历史技术文档与项目报告（中文）
 ├─ reports/             2026-12-17 底座/ TDR / 部署 / 上游修复报告
 ├─ notes/               底座 USB、外接显示两份子智能体 findings 与给 Gemini 的审查报告
 ├─ patches/             当前未提交的 KMD 与 Windows-for-Switch 驱动 diff
-├─ src/                 当前 dock KMD / switchbattery / swbatt 源文件（非完整上游树）
+├─ src/                 驱动源码：KMD（tegra-x1-wddm 的 core/platform/windows/integration）
+│                       + switchbattery + swbatt + swhid（含 windows-switch 基础版）
 └─ scripts/             KMD 构建脚本、离线/pending 部署与恢复脚本
 ```
 
@@ -80,6 +83,7 @@ Switch-OLED-WoA/
 4. [notes/dock-usb-findings.md](notes/dock-usb-findings.md) — dock hub 不枚举的时间线与 HubOn 重发补丁
 5. [reports/dock-merge-status-20261217.md](reports/dock-merge-status-20261217.md) — dock 驱动合并/版本树
 6. [docs/底座DP_技术参考.md](docs/底座DP_技术参考.md) — 底座 DP 的硬件/协议参考
+7. [DRIVER_SOURCES.md](DRIVER_SOURCES.md) — 驱动源码在哪、来自哪个上游/提交、我们改了什么、什么许可证
 
 ---
 
@@ -164,7 +168,8 @@ Switch-OLED-WoA/
 ## 7. 免责声明与许可证
 
 - 这是**硬件 bring-up 实验记录**，包含未验证/失败路径；按现状提供，不保证可启动、不保证不损坏设备。
-- 上游代码/参考按其各自许可证（Mesa KMD 为 MIT；其余见 `NOTICE.md`）；本仓库文档与笔记的许可证**待定**（建议与上游兼容的 MIT/CC-BY-4.0，发布前确认）。
+- **驱动源码按各自许可证分发**：KMD（`tegra-x1-wddm`）为 Mesa MIT + 每文件 SPDX（其中 T214 power/KMDF probe 为 GPL-2.0-only，KMDF shim/SwitchFan 为 GPL-2.0）；`switchbattery` 与 `bm92_dock.h` 为 GPL-2.0 / GPL-2.0-or-later；`swbatt`/`swhid` 为 GPL-2.0。许可证全文在 `LICENSES/`，逐项说明见 `DRIVER_SOURCES.md` 与 `NOTICE.md`。
+- **本仓库的文档、排查笔记、报告**的许可证**待定**（建议与上游兼容的 MIT/CC-BY-4.0，发布前确认）；与 GPL 源码同仓库分发不改变各文件原有许可证。
 - 所有敏感值已脱敏；如发现遗漏请联系维护者修正。
 
 ---

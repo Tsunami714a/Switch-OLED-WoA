@@ -1,0 +1,73 @@
+# 驱动源码与出处（DRIVER_SOURCES）
+
+本仓库的 `src/` 包含**我们当前使用/修改的驱动源码**，按上游来源分组；每个文件的版权与许可证以文件内 SPDX/版权头、上游 `LICENSE` 以及 `LICENSES/` 为准。
+
+> 说明：`tegra-x1-wddm/docs`（32 MB 证据/文档）、`tests`、`tools` 未纳入本仓库；完整上游树见各自 GitHub 仓库。`tgd3d`/NVK、`SwitchFan`/`SwitchCpuClock`/`switchaudio`、`tegraxusb` 等组件未在本仓库展开，见文末“未包含的组件”。
+
+## 1. 一览
+
+| 驱动/模块 | 本仓库路径 | 上游/基础 | 我们做的修改 | 许可证 |
+|---|---|---|---|---|
+| **tegragpurender**（KMD，WDDM display/miniport） | `src/mesa-switch-woa/tegra-x1-wddm/` | `ruje0504-2/mesa-switch-woa`，分支 `build25-dock`；`upstream/main` 无 dock 代码 | 本地 Aula dock/DP 集成；`dock.c`、`panel_vidpn.c`（build37 → build38 的 `recommend_functional` 等） | Mesa MIT + 每文件 SPDX；部分 GPL-2.0-only/GPL-2.0（见 `LICENSE.md`） |
+| **switchbattery**（电池/BM92T/BQ24193/DP 回调） | `src/switchbattery/` | `ruje0504-2/winx` `WindowsDrivers/t214/Hoag/drivers/SwitchBattery/src/`（commit `11f0045` / `c029710`）；`bm92_dock.h` 源自 CTCaer `bm92txx.c` / Switchroot | 1.0.0.18 → 1.0.0.25：BM92T/BQ、DP Alt 回调、HubOn 重发、`SwBatUsbPortInit`、`DbgStage` 等 | GPL-2.0（WinX）；`bm92_dock.h` GPL-2.0-or-later |
+| **swbatt**（电池/风扇/DP rail 供电桥） | `src/swbatt/swbatt.c` | `DanilKhmyrov/windows-switch` `drivers/swbatt/swbatt.c` | 本地 I2C1-off 变体（DP/PD 交给 switchbattery）、DP rail supply 预置、GPU PMIC bridge 等 | GPL-2.0（`windows-switch`） |
+| **swhid**（HID/输入） | `src/windows-switch/drivers/swhid/` | `DanilKhmyrov/windows-switch` `drivers/swhid/swhid.c` | I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（swbatt/swhid 共享） | GPL-2.0（`windows-switch`） |
+| **windows-switch 基础版 swbatt/swhid** | `src/windows-switch/drivers/` | `DanilKhmyrov/windows-switch` | 作为上面两个驱动的对照/基础保留 | GPL-2.0 |
+
+## 2. KMD（`tegragpurender`）出处
+
+- 上游仓库：`https://github.com/ruje0504-2/mesa-switch-woa`（Mesa Switch for Windows ARM64：GM20B WDDM KMD、`tgd3d` D3D UMD、NVK Vulkan）。
+- 本地分支：`build25-dock`，本地 HEAD：`518b2dfb94a`（`build25: build23 upstream core + local Aula dock/resources`）。
+- `upstream/main`（`8f2895983af`）**不含 dock KMD**；dock 是本地/上游 WIP 分支内容，主要由以下提交/改动组成：
+  - 上游显示底层提交（见 `reports/dock-merge-status-20261217.md`）：
+    - `a0a0ae685b4` DPAUX transport（`t210_dpaux.c/h`）
+    - `e9365130bf3` DisplayPort link training（`t210_dp_link.c/h`）
+    - `501c8e46e19` SOR1 calibration（`t210_sor.c/h`）
+    - `06461d1a62f` DP clocks/DISB（`t210_dock_clock.c/h`）
+    - `9efa799fc40` EDID/DP video + DCB scanout（`t210_dp_video.c/h`）
+    - `4e53a1d6ce0` dock resources + async request receipts（`dock_request.c/h`、`resources.c/h`）
+    - `770e4a9c` exclusive dock target（`panel_vidpn.c`/`dock.c` 等）
+  - 本地/后续提交：`78fb416592f`、`9e7607aa322`、`974132f2a25`、`8b0762877dd`、`518b2dfb94a` 等（dock provider/panel/HPD 修复）。
+- 本仓库 `src/mesa-switch-woa/tegra-x1-wddm/` 包含 `core/`、`platform/`、`windows/`、`integration/` 以及 `LICENSE.md`、`NOTICE`、`UPSTREAM.md`、`README.md`、`LICENSES/`。
+- 本地未提交改动（当前工作区）只涉及：
+  - `tegra-x1-wddm/windows/dock.c`
+  - `tegra-x1-wddm/windows/panel_vidpn.c`
+  - 对应 diff 见 `patches/dock-kmd-build38.patch`（build38 的 `recommend_functional` 推荐 source0→target1 就在其中）。
+- 构建产物（不随仓库分发）：build37/v232 `E70078AB...`（424,352 B，已验证稳定）、build38 `BF6CC706...`（424,864 B，pending 未验证）。
+- 许可证：`tegra-x1-wddm/LICENSE.md` 说明 NVK transport/build 改动沿用 Mesa MIT；驱动 core/WDDM 按每文件 SPDX；T214 power 与 KMDF probe 为 GPL-2.0-only；KMDF shim + SwitchFan 板级集成为 GPL-2.0。原始文本在 `LICENSES/` 与 `src/mesa-switch-woa/tegra-x1-wddm/LICENSES/`。
+
+## 3. switchbattery 出处
+
+- 基础：`ruje0504-2/winx` 的 `WindowsDrivers/t214/Hoag/drivers/SwitchBattery/src/switchbattery.c` 与 `bm92_dock.h`（参考 commit `11f0045` / `c029710`）。
+- `bm92_dock.h` 文件头声明：
+  - `SPDX-License-Identifier: GPL-2.0-or-later`
+  - 改编自 CTCaer 的 `bm92txx.c`（Copyright 2020-2023 CTCaer），Switchroot kernel `2d0059fd3167a8df756de2aa0489d4aa70a9fc15`；板级 lane 数来自 DTS `cf785c4c176499b301170d79fe57b77f365b73cd`。
+- 本地 `src/switchbattery/switchbattery.c` 为当前 **1.0.0.25** 源码（`F:\switch-woa\build\switchbatt-test\switchbattery.c`）；相对 WinX 基础版本的本地演进包括（按版本）：
+  - 1.0.0.18 → 1.0.0.20：SwitchBattery 合并 WinX `bm92_dock`、DP Alt 回调、电池/充电逻辑；
+  - 1.0.0.21–1.0.0.24：OTG port power（`SwBatUsbPortInit`、PX3/PK5、BQ OTG）、host 判定放宽、`DbgStage`；
+  - 1.0.0.25：`SwBatDockPoll` Ready 后周期重入 `SwDockHubDelay` 重发 HubOn、`DockOldHub`/`DockHubResend` trace、Sink 先调 `SwBatConfigureSink`。
+- 端口供电/BM92T/BQ 逻辑参考了 `swbatt`（`src/swbatt/swbatt.c`）和 `drv-up1205`（HDH-001 `TegraXusb`/`switchbattery` port power 参考，`Windows-for-Switch-Drivers`）。
+- 许可证：WinX 仓库为 **GPL-2.0**（`LICENSES/winx-GPL-2.0.txt`）；`bm92_dock.h` 为 **GPL-2.0-or-later**（`LICENSES/GPL-2.0-or-later.txt`）；`switchbattery.c` 作为 WinX 衍生文件按 GPL-2.0 分发（如上游另有声明，以 `winx` 为准）。
+
+## 4. swbatt / swhid 出处
+
+- `swbatt`：基础为 `DanilKhmyrov/windows-switch` 的 `drivers/swbatt/swbatt.c`（GPL-2.0）；本地变体位于 `src/swbatt/swbatt.c`（`build/swbatt-noi2c1`），主要改动：I2C1-off、DP rail supply 预置、GPU PMIC bridge 适配、与 switchbattery 分工。
+- `swhid`：基础为 `windows-switch` 的 `drivers/swhid/swhid.c`；本地改动为 I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（`patches/windows-switch-swbatt-swhid.patch`）。
+- 许可证：`windows-switch` 为 **GPL-2.0**（`LICENSES/windows-switch-GPL-2.0.txt`）。
+
+## 5. 未包含的组件（仍属项目，但不在此源码快照）
+
+| 组件 | 来源/说明 |
+|---|---|
+| `tgd3d` D3D UMD、NVK Vulkan | `ruje0504-2/mesa-switch-woa`（本仓库只含 KMD `tegra-x1-wddm`） |
+| `SwitchFan`、`SwitchCpuClock`、`switchaudio` | WinX / hayato / `Windows-for-Switch-Drivers` 平台驱动；本仓库未展开 |
+| `tegraxusb`（XUSB Falcon mailbox，`XFW0`） | WinX / `drv-up1205`；本机未安装（`XFW0` Problem 28 为已知正常项） |
+| UEFI / `usb-win11only.patch` / DSDT | `DanilKhmyrov/windows-switch` 与本地 UEFI v4；不在此源码目录 |
+| `switchbattery` 早期 hayato 版（旧回调） | 历史构建在 `F:\switch-woa\build\hayato-drivers\`，未纳入本仓库 |
+
+## 6. 相关补丁与报告
+
+- `patches/dock-kmd-build38.patch`：KMD `dock.c`/`panel_vidpn.c` 当前 diff。
+- `patches/windows-switch-swbatt-swhid.patch`：`windows-switch` 的 `drivers/swbatt/swbatt.c`、`drivers/swhid/swhid.c` 当前 diff。
+- `patches/local-host-build.patch`：本地构建相关补丁。
+- `reports/dock-merge-status-20261217.md`、`reports/upstream-fixes-20261217.md`、`notes/dock-*-findings.md`：合并/出处/验证细节。

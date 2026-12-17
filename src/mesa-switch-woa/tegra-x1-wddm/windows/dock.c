@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only
+﻿/* SPDX-License-Identifier: GPL-2.0-only
  * Passive coordinator for the source-backed DCB/SOR1/AUX1 cores. One source
  * chooses either the inherited panel or this SST target. No clone/extended
  * desktop, borrowed I2C controller, guessed EDID, or synthetic flip receipt.
