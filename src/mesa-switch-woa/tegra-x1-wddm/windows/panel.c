@@ -2,6 +2,7 @@
 #include "adapter.h"
 #include "allocation.h"
 #include "../platform/t214_resources.h"
+extern void TgGpuRecordValue(const char *,long);
 
 const D3DKMDT_VIDEO_SIGNAL_INFO TgGpuPanelSignal = {
     .VideoStandard = D3DKMDT_VSS_OTHER,
@@ -299,6 +300,8 @@ static NTSTATUS query_children(PVOID context, PDXGK_CHILD_DESCRIPTOR children, U
         return STATUS_INVALID_PARAMETER;
     if (!adapter->Panel.ChildReported)
         return STATUS_DEVICE_NOT_READY;
+    TgGpuRecordValue("QChildRelations",1);
+    TgGpuRecordValue("QChildRelationsBytes",(long)bytes);
     const ULONG count=adapter->Dock.Reported?2:1;
     if (bytes < (count+1) * sizeof(*children))
         return STATUS_BUFFER_TOO_SMALL;
@@ -334,7 +337,14 @@ static NTSTATUS query_child_status(PVOID context, PDXGK_CHILD_STATUS status, BOO
         return STATUS_INVALID_PARAMETER;
     if (status->Type != StatusConnection)
         return STATUS_NOT_SUPPORTED;
-    status->HotPlug.Connected = TgGpuDockTarget(adapter,status->ChildUid)?TgGpuDockConnected(adapter):TRUE;
+    /* F9.1: match notify(): the internal panel is reported disconnected while
+     * PanelHidden (external selected), not always connected. */
+    status->HotPlug.Connected = TgGpuDockTarget(adapter,status->ChildUid)?
+        TgGpuDockConnected(adapter):
+        (InterlockedCompareExchange(&adapter->Dock.PanelHidden,0,0)==0);
+    TgGpuRecordValue("QChildStatus",1);
+    TgGpuRecordValue("QChildStatusUid",(long)status->ChildUid);
+    TgGpuRecordValue("QChildStatusType",(long)status->Type);
     return STATUS_SUCCESS;
 }
 
@@ -344,6 +354,8 @@ static NTSTATUS query_device_descriptor(PVOID context, ULONG uid, PDXGK_DEVICE_D
     PAGED_CODE();
     if (!adapter || !descriptor)
         return STATUS_INVALID_PARAMETER;
+    TgGpuRecordValue("QDevDesc",1);
+    TgGpuRecordValue("QDevDescUid",(long)uid);
     if (!adapter->Panel.ChildReported)
         return STATUS_DEVICE_NOT_READY;
     if(TgGpuDockTarget(adapter,uid))return TgGpuDockDescriptor(adapter,descriptor);
@@ -359,6 +371,8 @@ static NTSTATUS APIENTRY recommend_monitor_modes(HANDLE context, const DXGKARG_R
     PAGED_CODE();
     if (!adapter || !args || !args->pMonitorSourceModeSetInterface)
         return STATUS_INVALID_PARAMETER;
+    TgGpuRecordValue("RecModes",1);
+    TgGpuRecordValue("RecModesTarget",(long)args->VideoPresentTargetId);
     if (!adapter->Panel.ChildReported || (args->VideoPresentTargetId != adapter->Panel.Boot.TargetId &&
         !TgGpuDockTarget(adapter,args->VideoPresentTargetId)))
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;

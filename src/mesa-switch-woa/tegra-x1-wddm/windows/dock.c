@@ -1,4 +1,4 @@
-﻿/* SPDX-License-Identifier: GPL-2.0-only
+/* SPDX-License-Identifier: GPL-2.0-only
  * Passive coordinator for the source-backed DCB/SOR1/AUX1 cores. One source
  * chooses either the inherited panel or this SST target. No clone/extended
  * desktop, borrowed I2C controller, guessed EDID, or synthetic flip receipt.
@@ -89,16 +89,24 @@ static NTSTATUS request(TG_GPU_DOCK *d,PFILE_OBJECT file,ULONG ioctl,const VOID 
         ULONGLONG time,now=KeQueryInterruptTime();
         KeAcquireSpinLock(&d->DpLock,&irql);
         up=d->DpUp;status=d->DpStatus;epoch=d->DpEpoch;time=d->DpTime;
-        if(up&&d->FailedEpoch&&(!d->DpRetryTime||now-d->DpRetryTime>=30000000ULL)) {
+        ULONG failures=d->LinkFailures;
+        ULONGLONG retry=30000000ULL;
+        if(failures) {
+            ULONG shift=failures<4?failures:3;
+            retry=30000000ULL<<shift;
+            if(retry>300000000ULL)retry=300000000ULL;
+        }
+        if(up&&d->FailedEpoch&&(!d->DpRetryTime||now-d->DpRetryTime>=retry)) {
             epoch=++d->DpEpoch;d->DpRetryTime=now;
         }
         KeReleaseSpinLock(&d->DpLock,irql);
         if(!up||!time||now<time||now-time>70000000ULL)up=0;
         TG_DOCK_STATUS b={0};
-        /* The dock driver is present (CallbackMode); do not make KMD's whole
-         * dock path depend on a callback registration race. HPD still gates
-         * discovery/link training in poll_port. */
-        b.Version=1;b.Flags=3;b.Board=d->Adapter->Resources.DockBoard;
+        /* F13: only answer "configured/DP-up" while the callback reports a
+         * fresh DpUp. If the callback has not registered yet, report Flags=0
+         * and let poll_port() re-poll files() instead of forcing the whole
+         * dock path (DP rail, PMIC, clocks, AUX) to run on every boot. */
+        b.Version=1;b.Flags=up?3:0;b.Board=d->Adapter->Resources.DockBoard;
         b.Epoch=epoch?epoch:1;b.Lanes=2;b.DpStatus=status;
         d->BatteryReply=b;
         return STATUS_SUCCESS;
@@ -197,6 +205,7 @@ static bool link_drive(void *p,const struct tg_dp_drive *drive,unsigned lanes)
 static VOID cache_disconnected(TG_GPU_DOCK *d)
 {
     d->DisconnectPending=TRUE;
+    d->DesiredMode=0;d->LinkRetryAfter=0;
     /* Hot-unplug notifications allow VidMm to retire the old primary. Keep
      * that connection receipt until the actual window fetch has stopped. */
     if(d->Video.owned)return;
@@ -436,7 +445,9 @@ static NTSTATUS notify_child(TG_GPU_DOCK *d,ULONG uid,BOOLEAN connected)
 {
     DXGK_CHILD_STATUS child={.Type=StatusConnection,.ChildUid=uid,.HotPlug={.Connected=connected}};
     const DXGKRNL_INTERFACE *dxgk=&d->Adapter->Engine.Dxgk;
-    return dxgk->DxgkCbIndicateChildStatus(dxgk->DeviceHandle,&child);
+    NTSTATUS s=dxgk->DxgkCbIndicateChildStatus(dxgk->DeviceHandle,&child);
+    TgGpuRecordValue("ChildIndicated",(long)(uid*2+(connected?1:0)));
+    return s;
 }
 static BOOLEAN select_panel(PVOID context);
 static VOID notify(TG_GPU_DOCK *d)
@@ -574,6 +585,7 @@ static VOID poll_port(TG_GPU_DOCK *d)
     TgGpuRecordValue("DockHpd",hpd?1:0);
     TgGpuRecordValue("DockAuxReady",d->Aux.ready?1:0);
     if(!hpd) {
+        d->LinkFailures=0;d->LinkRetryAfter=0;
         if(TgGpuDockConnected(d->Adapter)) {
             cache_disconnected(d);d->LastStatus=retire(d);
         }
@@ -593,7 +605,9 @@ static VOID poll_port(TG_GPU_DOCK *d)
     return;
 failed:
     TgGpuRecordValue("DockLastStatus",(long)d->LastStatus);
-    cache_disconnected(d);d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
+    cache_disconnected(d);
+    if(d->LinkFailures<8)d->LinkFailures++;
+    d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
     (VOID)retire(d);
 }
 static VOID NTAPI dock_thread(PVOID context)
@@ -628,6 +642,7 @@ NTSTATUS TgGpuDockStart(TG_GPU_ADAPTER *a)
     if(d->Thread) {s=STATUS_DEVICE_BUSY;goto done;}
     if(owned(d)){s=STATUS_INVALID_DEVICE_STATE;goto done;}
     d->Target=a->Panel.Boot.TargetId==0?1:0;d->FailedEpoch=FALSE;
+    d->DesiredMode=0;d->LinkFailures=0;d->LinkRetryAfter=0;
     d->Reported=TRUE;InterlockedExchange(&d->Stopping,FALSE);
     d->ProviderRejected=FALSE;d->ProviderQueryFailures=0;d->RailClaimed=FALSE;
     { KIRQL irql;KeAcquireSpinLock(&d->DpLock,&irql);
@@ -704,9 +719,14 @@ NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN ac
     TgGpuRecordValue("DockSetTargetExternal",external?1:0);
     if(external&&active&&mode==0) {
         ULONG m=TgGpuDockModes(a);
-        if(m) { mode=m&(~m+1); TgGpuRecordValue("DockSetTargetMappedMode",(long)mode); }
+        if(m) { mode=(m&2)?2:((m&1)?1:0); TgGpuRecordValue("DockSetTargetMappedMode",(long)mode); }
     }
     if(!external&&target!=a->Panel.Boot.TargetId)return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+    if(external&&active&&d->LinkRetryAfter&&now_us(d)<d->LinkRetryAfter) {
+        TgGpuRecordValue("DockLinkBackoff",1);
+        TgGpuRecordValue("DockSetTargetResult",(long)STATUS_DEVICE_NOT_READY);
+        return STATUS_DEVICE_NOT_READY;
+    }
     if(!external&&active&&InterlockedCompareExchange(&d->PanelHidden,0,0))
         return STATUS_DEVICE_NOT_READY;
     if(!d->Reported)return external?STATUS_DEVICE_NOT_READY:TgGpuPanelSetTargetActive(a,active);
@@ -750,10 +770,24 @@ NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN ac
     s=TgGpuPanelSynchronize(a,publish,&publication);
     if(s==STATUS_SUCCESS)s=publication.Status;
     if(s!=STATUS_SUCCESS)goto failed;
-    d->DesiredMode=mode;
+    d->DesiredMode=mode;d->LinkFailures=0;d->LinkRetryAfter=0;
     goto done;
 failed:
-    cache_disconnected(d);d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
+    /* F9.2: a link/activation failure is a mode-set failure, not an unplug.
+     * Keep the child connected so the OS reverts its topology, and retry with
+     * an exponential per-plug backoff instead of a 3 s disconnect/reconnect
+     * storm. Do not cache_disconnected() here. */
+    d->DesiredMode=0;
+    if(d->LinkFailures<8)d->LinkFailures++;
+    {
+        ULONG shift=d->LinkFailures>5?5:d->LinkFailures;
+        ULONGLONG ms=1000ULL<<shift;
+        if(ms>30000ULL)ms=30000ULL;
+        d->LinkRetryAfter=now_us(d)+ms*1000ULL;
+        TgGpuRecordValue("DockLinkFailures",(long)d->LinkFailures);
+        TgGpuRecordValue("DockLinkRetryMs",(long)ms);
+    }
+    d->FailedEpoch=FALSE;
     (VOID)retire(d);KeSetEvent(&d->Wake,IO_NO_INCREMENT,FALSE);
     if(!d->Published) {
         (VOID)TgGpuPanelSynchronize(a,select_panel,d);
