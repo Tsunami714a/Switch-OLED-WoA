@@ -1,0 +1,14 @@
+diff --git a/NintendoSwitchPkg/Include/Foundation/Types.h b/NintendoSwitchPkg/Include/Foundation/Types.h
+index 41310ac..3f193a5 100644
+--- a/NintendoSwitchPkg/Include/Foundation/Types.h
++++ b/NintendoSwitchPkg/Include/Foundation/Types.h
+@@ -34,7 +34,9 @@ typedef unsigned short ushort;
+ typedef unsigned long ulong;
+ typedef UINTN size_t;
+ typedef EFI_PHYSICAL_ADDRESS uintptr_t;
++#if !defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L
+ typedef BOOLEAN bool;
++#endif
+ 
+ #define true TRUE
+ #define false FALSE

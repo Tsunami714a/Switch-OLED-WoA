@@ -47,6 +47,7 @@ typedef struct _TG_GPU_DOCK {
     BOOLEAN FailedEpoch,RecoverQuery,PowerSaved,DisconnectPending;
     BOOLEAN CallbackMode;
     LONG DpUp;
+    volatile LONG DockHpd,HpdProbed;
     ULONG DpStatus,DpEpoch;
     ULONGLONG DpTime,DpRetryTime;
     UCHAR SinkPower;

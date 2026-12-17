@@ -195,8 +195,19 @@ static NTSTATUS start_device(PVOID context,DXGK_START_INFO *start,
     record_status(L"AulaBrightnessStatus",TgGpuBrightnessStart(a));
     NTSTATUS dock_status=TgGpuDockStart(a);
     record_status(L"DockStatus",dock_status);
-    if(dock_status==STATUS_SUCCESS)*children=2;
-    else a->Dock.Reported=FALSE;
+    /* Advertise target 1 whenever the board supports the dock, even if the
+     * initial TgGpuDockStart() could not create its thread yet (adapter_reset
+     * retries later). Otherwise QueryChildRelations sees count=1, NotifyReady
+     * never latches and the dock child can never be indicated to the OS. */
+    if(a->Resources.DockAvailable) {
+        a->Dock.Target = a->Panel.Boot.TargetId==0?1:0;
+        a->Dock.Reported=TRUE;
+        *children=2;
+    } else {
+        a->Dock.Reported=FALSE;
+        *children=1;
+    }
+    TgGpuRecordValue("DockChildren",(long)*children);
 #endif
     if(status==STATUS_SUCCESS)TgNvdecAdapterInitialize(a);
     if (NT_SUCCESS(status)) {

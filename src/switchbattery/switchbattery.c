@@ -208,6 +208,8 @@ typedef struct _SWBAT_DEVICE {
     ULONG PdFailures, PdResets;
     ULONGLONG PdBackoffUntil;
     ULONGLONG DockInputRetryAt;
+    /* v13 A/B knobs: PdPoll=0 stops all BM92T I2C; PdReset=0 skips SYS_RESET */
+    BOOLEAN PdPollEnabled, PdResetEnabled, PdResetBlocked;
 } SWBAT_DEVICE, *PSWBAT_DEVICE;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SWBAT_DEVICE, SwBatGetDevice)
 
@@ -609,6 +611,7 @@ static VOID SwBatPdNoteOk(PSWBAT_DEVICE Dev)
 {
     Dev->PdFailures = 0;
     Dev->PdBackoffUntil = 0;
+    Dev->PdResetBlocked = FALSE;
 }
 
 static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
@@ -627,21 +630,27 @@ static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
     SwBatTrace(L"PdFailures", Dev->PdFailures);
     SwBatTrace(L"PdBackoffMs", Backoff);
     if (Dev->PdFailures >= 3) {
-        ResetStatus = SwBatWriteRegs(Dev->Pd, BM_COMMAND, Reset, sizeof(Reset));
-        SwBatSleepMs(50);
-        SwBatTrace(L"PdResetStatus", (ULONG)ResetStatus);
-        SwDockStopped(&Dev->Dock);
-        Dev->DockInputDone = FALSE;
-        Dev->DockInputRetryAt = 0;
-        Dev->DockHpdPrev = FALSE;
-        Dev->DockResendCount = 0;
-        if (Dev->DpUp) {
-            SwBatDpSetUp(Dev, FALSE, 0);
-        }
         Dev->PdFailures = 0;
-        Dev->PdResets++;
-        SwBatTrace(L"PdResets", Dev->PdResets);
-        Backoff = 5000;
+        if (Dev->PdResetEnabled && !Dev->PdResetBlocked) {
+            ResetStatus = SwBatWriteRegs(Dev->Pd, BM_COMMAND, Reset, sizeof(Reset));
+            SwBatSleepMs(50);
+            SwBatTrace(L"PdResetStatus", (ULONG)ResetStatus);
+            Dev->PdResets++;
+            SwBatTrace(L"PdResets", Dev->PdResets);
+            if (!NT_SUCCESS(ResetStatus)) {
+                /* The reset command itself timed out. Do not spam it every
+                 * 5 s: preserve the dock/DP state (KMD's AUX HPD is still
+                 * valid) and give the I2C bus a long quiet period. */
+                Dev->PdResetBlocked = TRUE;
+                SwBatTrace(L"PdResetBlocked", 1);
+                Backoff = 30000;
+            } else {
+                Backoff = 5000;
+            }
+        } else {
+            SwBatTrace(L"PdResetSkipped", 1);
+            Backoff = 30000;
+        }
     }
     Dev->PdBackoffUntil = Now + Backoff;
 }
@@ -730,7 +739,7 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
     NTSTATUS S1Status;
 
     SwBatTrace(L"DpAltTries", ++Dev->DpTries);
-    if (!Dev->DpAllowed || !SwBatPdUsable(Dev)) {
+    if (!Dev->DpAllowed || !Dev->PdPollEnabled || !SwBatPdUsable(Dev)) {
         return 0;
     }
     S1Status = SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
@@ -855,9 +864,12 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
             SwBatSleepMs(250);
         }
     }
-    /* Wait up to 3 s for the partner to raise the DP signal (HPD). */
+    /* Sample the BM92T DP status briefly. DpAltUp means "DP Alt mode was
+     * configured"; KMD owns the real HPD (AUX) and gates open_port on both
+     * DockHpd and a fresh DpAltUp callback. Do not suppress DpAltUp when the
+     * BM92T SIGNAL_ON bit is not set (Aula dock: DockHpd=1 while DpStatus=0). */
     HpdFails = 0;
-    for (I = 0; I < 30; ++I) {
+    for (I = 0; I < 5; ++I) {
         if (!SwBatPdUsable(Dev)) {
             break;
         }
@@ -871,9 +883,7 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
         }
         SwBatSleepMs(100);
     }
-    /* Only report DP up when the partner actually raises HPD; do not leave
-     * DpAltUp stuck at 1 for a link that never came up. */
-    SwBatDpSetUp(Dev, (Dp & BM_DP_SIGNAL_ON) != 0, Dp);
+    SwBatDpSetUp(Dev, TRUE, Dp);
     return 10;
 }
 
@@ -882,12 +892,12 @@ static ULONG SwBatDpAltEnter(PSWBAT_DEVICE Dev)
 static VOID SwBatDpAltCheck(PSWBAT_DEVICE Dev)
 {
     USHORT Dp = 0;
-    if (!Dev->DpAllowed || Dev->Pd == NULL || !SwBatPdUsable(Dev)) {
+    if (!Dev->DpAllowed || !Dev->PdPollEnabled || Dev->Pd == NULL || !SwBatPdUsable(Dev)) {
         return;
     }
     if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp)) && (Dp & BM_DP_EN) != 0) {
         SwBatTrace(L"DpAltStep", 11);                       /* already in DP mode (UEFI) */
-        SwBatDpSetUp(Dev, (Dp & BM_DP_SIGNAL_ON) != 0, Dp);
+        SwBatDpSetUp(Dev, TRUE, Dp);
         return;
     }
     if (!SwBatPdUsable(Dev)) {
@@ -960,6 +970,18 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
     if ((Dev->DockHeartbeat % 10u) == 1u) {
         SwBatTrace(L"DockHeartbeat", Dev->DockHeartbeat);
     }
+    if (!Dev->PdPollEnabled) {
+        SwBatTrace(L"DockPdPollDisabled", 1);
+        SwDockStopped(&Dev->Dock);
+        if (Dev->DpUp) {
+            SwBatDpSetUp(Dev, FALSE, 0);
+        }
+        Dev->DockInputDone = FALSE;
+        Dev->DockInputRetryAt = 0;
+        Dev->DockHpdPrev = FALSE;
+        Dev->DockResendCount = 0;
+        return;
+    }
     if (Dev->Usbc != UsbcSink && !Dev->Dock.owned) {
         if (Dev->DpUp) {
             SwBatDpSetUp(Dev, FALSE, 0);
@@ -987,6 +1009,11 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
     }
     if (!SwBatPdUsable(Dev)) {
         SwBatTrace(L"DockPdBackoff", 1);
+        /* Keep the KMD's DpAltUp callback fresh while PD I2C is backed off;
+         * KMD's F13 gate treats a DpAltUp older than 7 s as not configured. */
+        if (Dev->Dock.configured) {
+            SwBatDpSetUp(Dev, TRUE, Dev->Dock.dp_status);
+        }
         return;
     }
     s = SwBatRead16(Dev->Pd, BM_ALERT_STATUS, &Alert);
@@ -1039,8 +1066,9 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
     if (Dev->Dock.configured) {
         /* Re-notify every poll: the KMD registers its callback when its dock
          * thread starts, which can be after our first Up notification. Only
-         * report Up while the real HPD bit is present. */
-        SwBatDpSetUp(Dev, (Dev->Dock.dp_status & BM_DP_SIGNAL_ON) != 0, Dev->Dock.dp_status);
+         * report Up while the dock state machine has DP configured; KMD's
+         * AUX HPD remains the authority for actual HPD. */
+        SwBatDpSetUp(Dev, TRUE, Dev->Dock.dp_status);
     } else if (Dev->DpUp) {
         SwBatDpSetUp(Dev, FALSE, 0);
     }
@@ -1162,8 +1190,18 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
 
     SwBatTrace(L"DbgStage", 40);
     Now = KeQueryInterruptTime() / 10000u;
+    if (!Dev->PdPollEnabled) {
+        SwBatTrace(L"UsbcPdPollDisabled", 1);
+        if (Dev->DpUp) {
+            SwBatDpSetUp(Dev, FALSE, 0);
+        }
+        return;
+    }
     if (!SwBatPdUsable(Dev)) {
         SwBatTrace(L"UsbcPdBackoff", 1);
+        if (Dev->DpUp) {
+            SwBatDpSetUp(Dev, TRUE, Dev->DpStatus);
+        }
         return;
     }
     Status = SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
@@ -1274,11 +1312,11 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
                     SwBatDpAltCheck(Dev);
                 }
                 if (!Dev->DpUp && Dev->DpHostPolls >= DPALT_HOST_POLLS) {
-                    /* HPD may rise after the one-shot enter attempt; reflect it
-                     * instead of leaving DpAltUp FALSE forever. */
+                    /* DP Alt may have been configured before the one-shot
+                     * attempt; report it once BM92T sees DP_EN. */
                     USHORT Dp = 0;
                     if (NT_SUCCESS(SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp)) &&
-                        (Dp & BM_DP_EN) != 0 && (Dp & BM_DP_SIGNAL_ON) != 0) {
+                        (Dp & BM_DP_EN) != 0) {
                         SwBatDpSetUp(Dev, TRUE, Dp);
                     }
                 }
@@ -1290,7 +1328,7 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
                 {
                     USHORT Dp = Dev->DpStatus;
                     (VOID)SwBatRead16(Dev->Pd, BM_DP_STATUS, &Dp);
-                    SwBatDpSetUp(Dev, (Dp & BM_DP_SIGNAL_ON) != 0, Dp);
+                    SwBatDpSetUp(Dev, (Dp & BM_DP_EN) != 0, Dp);
                 }
             }
         } else { /* UsbcSink */
@@ -1336,6 +1374,9 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
     Dev->DockI2cErrors = 0;
     Dev->PdFailures = 0;
     Dev->PdBackoffUntil = 0;
+    Dev->PdResetBlocked = FALSE;
+    Dev->PdPollEnabled = SwBatRegGet(L"PdPoll", 1) != 0;
+    Dev->PdResetEnabled = SwBatRegGet(L"PdReset", 1) != 0;
     Dev->HubResendEnabled = SwBatRegGet(L"HubResend", 0) != 0;
     Dev->HubResendMax = SwBatRegGet(L"HubResendMax", 2);
     if (Dev->HubResendMax > 8) {
@@ -1343,6 +1384,19 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
     }
     SwBatTrace(L"UsbcStartEnter", 1);
     SwBatTrace(L"DbgStage", 20);
+    SwBatTrace(L"PdPollEnabled", Dev->PdPollEnabled ? 1u : 0u);
+    SwBatTrace(L"PdResetEnabled", Dev->PdResetEnabled ? 1u : 0u);
+    SwBatTrace(L"DpAllowed", Dev->DpAllowed ? 1u : 0u);
+    if (!Dev->PdPollEnabled) {
+        /* A/B isolation: no BM92T/PD/DP I2C at all; keep the charger safe
+         * (charge mode, no VBUS out) and let the battery timer read BQ/gauge. */
+        (VOID)SwBatSetBqMode(Dev, BQ_MODE_CHARGE);
+        SwBatTrace(L"UsbcPdPollDisabled", 1);
+        SwBatTrace(L"UsbcStartState", Dev->Usbc);
+        SwBatTrace(L"UsbcState", Dev->Usbc);
+        SwBatTrace(L"DbgStage", 22);
+        return;
+    }
     (VOID)SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
     SwBatTrace(L"DbgStage", 21);
     (VOID)SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
@@ -1856,7 +1910,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         RtlCopyMemory(&SwBatParamsPath[RegistryPath->Length / sizeof(WCHAR)], L"\\Parameters", sizeof(L"\\Parameters"));
         (VOID)RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, SwBatParamsPath);
     }
-    SwBatTrace(L"DriverVersion", 27);
+    SwBatTrace(L"DriverVersion", 28);
 
     WDF_DRIVER_CONFIG_INIT(&Config, SwBatEvtDeviceAdd);
     return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &Config, WDF_NO_HANDLE);

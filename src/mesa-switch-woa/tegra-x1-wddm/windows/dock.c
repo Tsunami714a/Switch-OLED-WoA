@@ -8,6 +8,7 @@
 #include "dispatch_wait.h"
 
 extern void TgGpuRecordValue(const char *,long);
+extern void TgGpuResetTripwires(void);
 
 static NTSTATUS lock(KMUTEX *gate){return TgGpuWaitForGate(gate,NULL);}
 static VOID unlock(KMUTEX *gate){KeReleaseMutex(gate,FALSE);}
@@ -31,6 +32,10 @@ VOID TgGpuDockInitialize(TG_GPU_ADAPTER *a)
     KeInitializeEvent(&d->Wake,SynchronizationEvent,FALSE);
     d->Adapter=a;d->Stopping=TRUE;d->Initialized=TRUE;d->PanelReported=TRUE;
     d->RailClaimed=FALSE;d->PanelRestorePending=FALSE;
+    d->DockHpd=0;d->HpdProbed=0;
+    /* F14: no other site called TgGpuResetTripwires, so KmdBuild/BootId and
+     * every tripwire sentinel were never written. StartDevice runs at PASSIVE. */
+    TgGpuResetTripwires();
 }
 
 /* Consume a terminal result before any subsequent request. Cancellation and
@@ -102,12 +107,18 @@ static NTSTATUS request(TG_GPU_DOCK *d,PFILE_OBJECT file,ULONG ioctl,const VOID 
         KeReleaseSpinLock(&d->DpLock,irql);
         if(!up||!time||now<time||now-time>70000000ULL)up=0;
         TG_DOCK_STATUS b={0};
-        /* F13: only answer "configured/DP-up" while the callback reports a
-         * fresh DpUp. If the callback has not registered yet, report Flags=0
-         * and let poll_port() re-poll files() instead of forcing the whole
-         * dock path (DP rail, PMIC, clocks, AUX) to run on every boot. */
-        b.Version=1;b.Flags=up?3:0;b.Board=d->Adapter->Resources.DockBoard;
+        /* F13.1: DpUp depends on switchbattery's DP Alt-up, which in turn needs
+         * the KMD DP rail/open_port. Gating Flags=3 on DpUp deadlocked both
+         * sides. Gate on real dock evidence instead: latched HPD, connected/
+         * discovered dock, or the one-time boot probe. The probe is bounded by
+         * HpdProbed; after a low HPD, only the existing AUX is polled until an
+         * edge re-enables Flags=3. */
+        BOOLEAN gate=up||d->DockHpd||TgGpuDockConnected(d->Adapter)||!d->HpdProbed;
+        b.Version=1;b.Flags=gate?3:0;b.Board=d->Adapter->Resources.DockBoard;
         b.Epoch=epoch?epoch:1;b.Lanes=2;b.DpStatus=status;
+        TgGpuRecordValue("DockHpdGate",d->DockHpd?1:0);
+        TgGpuRecordValue("DockHpdProbed",d->HpdProbed?1:0);
+        TgGpuRecordValue("DockFlagsGate",gate?1:0);
         d->BatteryReply=b;
         return STATUS_SUCCESS;
     }
@@ -452,7 +463,11 @@ static NTSTATUS notify_child(TG_GPU_DOCK *d,ULONG uid,BOOLEAN connected)
 static BOOLEAN select_panel(PVOID context);
 static VOID notify(TG_GPU_DOCK *d)
 {
-    if(!InterlockedCompareExchange(&d->NotifyReady,0,0)||cancelled(d))return;
+    if(cancelled(d))return;
+    BOOLEAN ready=InterlockedCompareExchange(&d->NotifyReady,0,0)!=0;
+    if(!ready&&!(d->Reported&&d->Adapter->Panel.ChildReported))return;
+    TgGpuRecordValue("DockNotifyAttempt",1);
+    TgGpuRecordValue("DockNotifyReady",ready?1:0);
     TG_GPU_ADAPTER *a=d->Adapter;
     BOOLEAN connected=TgGpuDockConnected(a);
     BOOLEAN hidden=InterlockedCompareExchange(&d->PanelHidden,0,0)!=0;
@@ -571,10 +586,17 @@ static VOID poll_port(TG_GPU_DOCK *d)
         cache_disconnected(d);d->LastStatus=retire(d);if(owned(d))return;
         if(!valid) {
             d->FailedEpoch=FALSE;
-            if(d->Battery){ObfDereferenceObject(d->Battery);d->Battery=NULL;}
-            return;
+            if(!d->Aux.ready) {
+                if(d->Battery){ObfDereferenceObject(d->Battery);d->Battery=NULL;}
+                return;
+            }
+            /* F13.1: keep probing HPD through the already-open AUX even when
+             * the callback has not reported DpUp; a real HPD edge re-enables
+             * Flags=3 on the next poll without re-running open_port. */
+            TgGpuRecordValue("DockStatusInvalidHpdPoll",1);
+        } else {
+            d->Epoch=b->Epoch;d->Lanes=b->Lanes;d->FailedEpoch=FALSE;
         }
-        d->Epoch=b->Epoch;d->Lanes=b->Lanes;d->FailedEpoch=FALSE;
     }
     if(d->FailedEpoch&&d->BlockedEpoch==d->Epoch)return;
     if(!d->Aux.ready) {
@@ -584,8 +606,12 @@ static VOID poll_port(TG_GPU_DOCK *d)
     if(tg_dpaux_hpd(&d->Aux,&hpd)!=TG_AUX_OK){d->LastStatus=STATUS_IO_DEVICE_ERROR;goto failed;}
     TgGpuRecordValue("DockHpd",hpd?1:0);
     TgGpuRecordValue("DockAuxReady",d->Aux.ready?1:0);
+    d->DockHpd=hpd?1:0;d->HpdProbed=TRUE;
     if(!hpd) {
         d->LinkFailures=0;d->LinkRetryAfter=0;
+        /* Keep the next poll probing through AUX; retire() closes AUX on a
+         * real unplug, in which case HpdProbed=0 lets one open_port probe run. */
+        d->HpdProbed=FALSE;
         if(TgGpuDockConnected(d->Adapter)) {
             cache_disconnected(d);d->LastStatus=retire(d);
         }
@@ -643,6 +669,7 @@ NTSTATUS TgGpuDockStart(TG_GPU_ADAPTER *a)
     if(owned(d)){s=STATUS_INVALID_DEVICE_STATE;goto done;}
     d->Target=a->Panel.Boot.TargetId==0?1:0;d->FailedEpoch=FALSE;
     d->DesiredMode=0;d->LinkFailures=0;d->LinkRetryAfter=0;
+    d->DockHpd=0;d->HpdProbed=0;
     d->Reported=TRUE;InterlockedExchange(&d->Stopping,FALSE);
     d->ProviderRejected=FALSE;d->ProviderQueryFailures=0;d->RailClaimed=FALSE;
     { KIRQL irql;KeAcquireSpinLock(&d->DpLock,&irql);

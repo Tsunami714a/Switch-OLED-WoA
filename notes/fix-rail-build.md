@@ -87,15 +87,22 @@ iasl -p /tmp/Dsdt-out /tmp/Dsdt.pp.asl
 - 预处理文件确认 `UAR2`、`UAR3`、`SWOA0E01`、`SPWR`；`UAR2 _STA=0x0F`（补丁后）。
 - 说明：本验证基于 WinX `Dsdt.asl` + 把 `UAR2 _STA` 设为 0 的 base（模拟 OLED 隐藏），补丁为 valid unified diff；OLED 的 NintendoSwitchPkg DSDT 需按实际上下文移植。
 
-### UEFI：未产出 artifact（构建环境阻塞，未刷机/未部署）
+### UEFI：**构建成功**（task-16 已解决；未刷机/未部署）
 - 在 VPS 上按 `windows-switch/uefi/container-build.sh` 步骤准备：EDK2 `edk2-stable202102`、上游 `imbushuo/NintendoSwitchPkg`、应用 `windows-switch/patches/*.patch`（WIN11=1、TARGET=RELEASE、ARCH=AARCH64）。
-- 失败点：EDK2 2021 `BaseTools` 的 `VfrCompile/Pccts`（antlr/dlg）在 Ubuntu 26.04 GCC 15 下不兼容：
-  - 先去掉 `-Werror` 仍报 **真错误**：`main.c:163/168 p->process`、`syn.h:173 / bits.c:224 fpReach[...]` 的 K&R 空参数函数指针在 gnu17 下被拒绝（expected 0 args, have N）。
-  - 尝试 `make -C BaseTools CC='gcc -std=gnu89'` 和改 Pccts makefile 的 `CC` 都未生效（日志仍是裸 `gcc`，Pccts 把 `CC` 写死/默认）；未再改写 Pccts 源/全部 makefile。
-- **结论**：本次 **没有产出 OLED UEFI `.fd` / artifact hash**；`patches/swrail-uefi-uart.patch` 仍是未编译的 valid diff。`ClockManagementDxe` 的 UART-B/C enable 也**未在构建中验证**（WinX `PinMux.h` 已有 UART2/UART3 pinmux；`_clock_uart` 索引 1=UART B、2=UART C）。
-- 后续可行路径：
-  1. 在 Pccts `antlr`/`dlg` 的 makefile/源码里强制 `CC=gcc-12 -std=gnu89`（或安装旧 GCC/在 Ubuntu 20.04/22.04 容器里构建；Docker 在 VPS 上可用后直接跑 `uefi/build.sh`）；
-  2. 或先构建 WinX（`repos/winx`，Lite；`Tools/build.sh`/`build-woa.sh`）验证 `ClockManagement` 补丁与 UART-B/C 时钟路径，再移植到 OLED；
-  3. 构建成功后再：应用 `swrail-uefi-uart.patch` + 取消 `UAR2 _STA=0` + OLED `UAR3` DSDT，产出 `.fd` 并记录 hash；刷机验证（本次未做）。
-- 未应用 `swrail-uefi-uart.patch` 到 OLED 构建（无法确定上游 NintendoSwitchPkg 是否有 `ClockManagementDxe`/路径是否一致）；未刷机/未部署/未重启/未热插拔/未 push。
+- **GCC 15 兼容修法（关键）**：
+  1. **BaseTools/Pccts**：`gcc` 用 `gcc-12 -std=gnu89` 包装；因为递归 make 会忽略 `CC` 变量，最终把 `/usr/bin/gcc` 临时指向 wrapper（脚本退出时恢复），日志中 `gcc` 即 wrapper。`BaseTools` 的 `Tests` 目标仍失败（Error 127），但 `VfrCompile`/`GenFw` 等工具已生成，直接忽略 Tests 继续 `build`。
+  2. **EDK2 2021 `-Werror`**：`Conf/tools_def.txt` 中 `-Werror`→`-Wno-error`（GCC 15 对旧 EDK2/NintendoSwitchPkg 代码有告警）。
+  3. **C23 `bool`**：aarch64 GCC 15 默认 C23，`bool` 是关键字；`NintendoSwitchPkg/Include/Foundation/Types.h:37` 的 `typedef BOOLEAN bool;` 报 `two or more data types`。已加 C23 guard（见 `patches/swrail-uefi-build-gcc15.patch`）：`#if __STDC_VERSION__ < 202311L` 才 typedef。另把 aarch64 编译加到 `-std=gnu17`（`tools_def`）。
+- **补丁应用**：
+  - `patches/swrail-uefi-uart.patch`（valid diff，`ClockManagementDxe/ClockManagement.c`）：`git apply` 成功；源码确认 `clock_enable_uart(1)`/`clock_enable_uart(2)`（第 238/239 行）。
+  - `patches/swrail-acpi-left.patch`（valid diff）：OLED 的 `Dsdt.asl` 上下文与 WinX 不同，`git apply` 失败；改用 `patch -p1 -F 5` 成功应用（UAR2 `_STA=0x0F` + UAR3/SWOA0E01/SPWR）。
+- **构建产物**（`/root/swrail-build/out`，已下载到 `F:\switch-woa\build\ucefi\`）：
+  - `NintendoSwitch-rail-acpi.fd`（**最终**：ClockManagement UART-B/C + UAR2 可见 + UAR3/SWOA0E01/SPWR；= `TEGRA210_EFI.fd`）**917,504 B**，SHA-256 **`7bbeb50ffb996457488f39201f24377f27bdf006d29699ca7401e69fe19d3580`**。
+  - `NintendoSwitch.fd`（仅 ClockManagement UART-B/C，无 ACPI 改）**917,504 B**，SHA-256 `c165ad6cfc46ab630e834751c12c8b8176ca72b9534d7b28a42313796071c68a`。
+  - `TEGRA210_EFI-baseline.fd`（原始 patches，未加 swrail）**917,504 B**，SHA-256 `98a1e6cd2f818c45aaef50ba1e5fb56e0b8295e1d5649dea16e8c0c099e2ae8c`。
+  - OLED `Dsdt.aml`：**1,928 B**，SHA-256 `dc7604e1c971d44551d2a12d7dfccbf05b1df96c9479a56479a25d4fe96bec6f`；反汇编（`Dsdt-rail-oled.dsl`）确认 `Device (UAR2)`、`_STA` = `0x0F`、`Device (UAR3)`、`_HID = "SWOA0E01"`、`Method (SPWR` 全部存在。
+- **构建总耗时**：完整 `build` 约 6–57 秒（增量/全量）；`BaseTools` 是主要耗时项。
+- **未做**：未刷机/未部署/未重启/未热插拔/未 push；未对 `swrail` 做实机安装/输入测试；`UART-B` 的分频/时钟源仍待硬件确认（`clock_enable_uart(1)` 的 PLLP 输出与 swrail divisor 3 的匹配）；`detect` 仍为占位/UART 活性。
+- 可复现脚本：`src/swrail/build-uefi-oled.sh`；修复补丁：`patches/swrail-uefi-build-gcc15.patch`。
+- 注意：`BaseTools/Source/C` 此前已被 `sed` 去掉 `-Werror`（/tmp 环境），VPS 树是构建现场；在新机器上按脚本从头操作即可。`/usr/bin/gcc` 已由脚本 trap 恢复为 gcc-15 原状。
 

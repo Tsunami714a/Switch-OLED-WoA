@@ -277,3 +277,114 @@ tegra-x1-wddm/windows/trace_compat.c  +11      F14
 
 - 本任务只修改 KMD 源码（`repos` + 同步 `publish` 快照）、构建产物 `build/kmd-dock-39`、patch、notes；未改卡/系统、未部署、未重启、未 push、未改 switchbattery/swbatt。
 - build39 未上机；所有“预期行为”需按 §3 验证；`signed=UnknownError` 为测试证书链问题，按现有测试部署流程处理。
+
+---
+
+## 9. build39.1：实机反馈后的修复（task-14，2026-12-18）
+
+### 9.1 build39 实机结果（lead 提供）
+
+带底座（灯常亮），KMD `05CCA2B1`（build39）已加载：
+
+- `DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`
+- `DockSetTargetActive=1`、`DockSetTargetTarget=0`、`DockSetTargetExternal=0`、`DockSelected=0`、`DockLinkTrained=0`
+- `DockDpUp=0`、`DockDpFlags=0`、`DockDpEnable=0`
+- `DockRecFvp`/`DockRecFvpStep` 从未出现；`SetTimingsPathCount=1`
+- switchbattery：`DpAltUp=0`、`UsbcStatus1=0`、`PdResets=3`、`DockConfigured=1`、`DockHubReady=1`
+- 另：`KmdBuild`/`BootId` 为空
+
+### 9.2 build39.1 产物
+
+- 源码：同 6 个 KMD 文件（新增 `DockHpd/HpdProbed`、`TgGpuResetTripwires` 调用、HPD 门控、target1 早广告、notify 放宽等）
+- 构建脚本：`F:\switch-woa\build-kmd246.ps1` → `F:\switch-woa\build\kmd-dock-39.1\`
+- 二进制：`F:\switch-woa\build\kmd-dock-39.1\kit\tegragpurender\tegragpurender.sys`
+  - size **428,960 B**
+  - SHA-256 **`12472F62BA7C590D9997B6F7BA50C64F16F20C15ADB7597C7C8C17AC62D142EE`**
+  - `build rc=0`；无 error/fatal；`signtool` 成功；`Get-AuthenticodeSignature=UnknownError`（测试证书链，同 build37/38/39）
+- Patch：`F:\switch-woa\patches\dock-kmd-build39.1.patch`（50,501 B；已同步 `publish/patches/`）
+- 日志：`F:\switch-woa\build\v238-dock-build391.log`
+- `KmdBuild` 值改为 **391**；`TgGpuResetTripwires` 现在真的会在 `TgGpuDockInitialize`（AddDevice，PASSIVE）被调用；`BootId=KeQueryInterruptTime()/10000000`（boot 秒数）；所有 tripwire 先写 `0xDEAD` sentinel。
+
+### 9.3 修复 1：F13 的 DpUp 死锁 → 改为真实 HPD/dock 门控
+
+**问题**：build39 的 `request` 仅在 `DpUp` 新鲜时返回 `Flags=3`；`DpUp` 来自 switchbattery 的 `DpAltUp`，而 `DpAltUp` 又依赖 DP rail/open_port/DP_ENABLE。双方互相等待时，KMD 永远不返回 `Flags=3`，`open_port`/`poll_port` 无法推进。
+
+**build39.1**（`dock.c` / `dock.h`）：
+
+- 新增 `DockHpd` / `HpdProbed`（`volatile LONG`）。
+- `request` 的门控改为：
+  ```c
+  gate = up || d->DockHpd || TgGpuDockConnected(d->Adapter) || !d->HpdProbed;
+  b.Flags = gate ? 3 : 0;
+  ```
+  - 第一次 poll（`HpdProbed=0`）允许 `Flags=3` 做**一次** `open_port` 探测；
+  - `poll_port` 读到 HPD 后 `DockHpd=hpd; HpdProbed=TRUE`；HPD=1 时 `DockHpd` 锁定，后续即使 `DpUp=0` 也保持 `Flags=3`，**不再等 DpUp**，从而打破循环；
+  - HPD=0 时 `HpdProbed=FALSE`（允许下一次重新探测），`DockHpd=0`；`DockHpd=0/Connected=0/up=0` 时 `Flags=0`；
+  - 新增 trace：`DockHpdGate`、`DockHpdProbed`、`DockFlagsGate`、`DockStatusInvalidHpdPoll`。
+- `poll_port` 在 `valid==false` 但 `d->Aux.ready` 时**不再直接 return**，继续通过已打开 AUX 读 HPD：
+  - HPD=1 → 置 `DockHpd` → `discover`（若未 connected）→ 下一轮 `Flags=3`；
+  - HPD=0 → `HpdProbed=FALSE`、`cache_disconnected`/`retire`（如已 connected）→ 返回；不会每轮重新 `open_port`；
+  - 若 `Aux` 未打开仍按原逻辑释放 Battery 引用并返回，下一轮由 `files()` 重新注册/等待。
+- `TgGpuDockStart` 清 `DockHpd/HpdProbed`；`TgGpuDockInitialize` 清零。
+- **预期**：`DockHpd=1` 时即使 `DpUp=0`，`DockFlagsGate=1`、`Flags=3`、`DockHpdGate=1`；`open_port`/`Aux`/`EDID` 仍可完成；不再出现“DpUp=0 → Flags=0 → 不再 open_port”的死锁。
+- **说明**：build39 实机里 `DockDpEnable=0` 是 `open_port` 里 `pmic(...DP_ENABLE...)` 的 **NTSTATUS 返回值**（0=STATUS_SUCCESS），不是“DP_ENABLE 没开”；`DockAuxReady=1`、`DockDiscoverMask=3` 也证明 `open_port` 实际成功过。build39 的 `DpUp=0/DpFlags=0` 与 no-target1 有关；本版门控修正仍是必要且正确的，但不应仅凭 `DockDpEnable=0` 判定 DP_ENABLE 失败。
+
+### 9.4 修复 2：KmdBuild/BootId 未写入
+
+**根因**：`TgGpuResetTripwires()` 在整个 KMD 中**没有任何调用点**（只在 `trace_compat.c` 定义），因此 `KmdBuild`/`BootId` 及所有 sentinel 从未写入。build39 的 `KmdBuild` 为空正是此因。
+
+**build39.1**（`dock.c`）：
+
+- `TgGpuDockInitialize()` 末尾调用 `TgGpuResetTripwires()`（`AddDevice` 阶段，PASSIVE；`dock.h` 外部声明）。
+- `KmdBuild=391`；`BootId=KeQueryInterruptTime()/10000000`。
+- 注意：**`DockRecFvp`/`DockRecFvpStep` 等 tripwire 现在会被初始化为 `0xDEAD` sentinel**；判读规则：
+  - `0xDEAD`（3735928559）= 该 DDI 没被调用；
+  - `0` = 被调用但走了跳过/返回路径（如 recommend 的 FIRMWARE/undocked NO）；
+  - `1`/其他 = 实际值。
+  - 因此 build39 的“DockRecFvp 从未出现”与 build39.1 的 `DockRecFvp=0xDEAD` 都表示 **recommend 未被调用**；build39.1 的 sentinel 反而让“未调用”可观测。
+
+### 9.5 修复 3：DockHpd=1 但 recommend_functional 未被调用 / DockRecFvp 不出现
+
+**微软文档证据**（`DXGK_RECOMMENDFUNCTIONALVIDPN_REASON`）：
+
+- `DXGK_RFVR_HOTKEY`：用户按热键请求切换显示方式时调用；
+- `DXGK_RFVR_USERMODE`：用户模式请求（显示设置等）；
+- `DXGK_RFVR_FIRMWARE`：OS 在启动/休眠恢复时要求描述继承自固件的拓扑；
+- **没有 HPD/hot-plug reason**；Supporting Display Output 文档也把 RecommendFunctionalVidPn 与 ACPI/hotkey 切换关联。
+
+**结论**：
+
+1. `DockHpd=1` 只说明 KMD 读到了 AUX HPD 并完成 EDID/discover；**HPD 本身不会让 dxgkrnl 调用 `RecommendFunctionalVidPn`**。build38/39 的“HPD 会调用 recommend”前提不成立（Claude 审计 F2/F7 已指出）。
+2. 因此 `DockRecFvp` 不出现、`SetTimingsPathCount=1`、`DockSetTargetTarget=0` 的组合，与“**没有 Win+P / 用户模式切换**”一致：OS 沿用 build 继承的内屏拓扑，只对 target0 做 SetTimings/SetTarget（`DockSetTargetActive=1` 即 panel target0），完全没有进入 target1 的 VIDPN 切换。
+3. **F2 严格限制**：`recommend_functional` 只在 HOTKEY/USERMODE + docked + Dc.owned 时推荐；FIRMWARE/UNINITIALIZED/undocked 返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`。这是刻意保留 build37 的启动/恢复行为，不是“遗漏调用”；如果 OS 在 HPD 后不调用 recommend，再放宽 FIRMWARE 也不会产生调用。
+4. **另一个可修复的隐患（已修）**：build39 的 `render_miniport` 只在 `TgGpuDockStart` 首次返回成功时把 `*children=2`；若首次 Start 失败（例如早期 `Dc.owned`/callback 未就绪），`*children=1`、`Dock.Reported=FALSE`，而 `adapter_reset` 之后重试成功时 OS 已查询过 child relations，target1 可能从未被告知，`NotifyReady` 不置位，`notify` 永远提前返回 → `DockHpd=1` 但 OS 不知道 target1。build39.1 修正：
+   - `render_miniport`：只要 `Resources.DockAvailable`，无论首次 `TgGpuDockStart` 返回什么，都设 `Dock.Target=Boot.TargetId==0?1:0`、`Dock.Reported=TRUE`、`*children=2`（`adapter_reset` 之后可重试线程）；`DockChildren` trace。
+   - `notify`：不再仅因 `NotifyReady=0` 就 return；`Reported && Panel.ChildReported` 时也允许尝试 `notify_child`，失败则下一轮 poll 重试；`DockNotifyAttempt`/`DockNotifyReady` trace（`DockNotifyChildStatus`/`DockNotified`/`ChildIndicated` 已有）。
+   - `TgGpuDockTarget`/`QueryChildStatus`/`query_children` 因此从开机起即包含 target1；target1 在 dock 未连接时报告 disconnected，连接后由 `notify_child` 报告 connected。
+5. **仍然需要一次用户/OS 切换动作**：按上述文档，HPD 不调用 recommend；要进入 target1，需要 **Win+P → “仅第二屏幕”**（触发 HOTKEY → `RecommendFunctionalVidPn`）或用户显示设置（USERMODE → 触发）。本版没有自动隐藏内屏/自动从 target0 切 target1（那会在缺乏上机验证时带来黑屏风险）；如果 lead 要“插底座自动切外屏”，需要另立设计（例如 docked+HPD 时提前报告内屏 disconnected 并拒绝 target0 active），并先评估黑屏/回退风险。
+6. 下一次带底座验证的判据：
+   - 先确认 `KmdBuild=391`、`BootId` 非空；`DockHpdGate=1`、`DockFlagsGate=1`、`DockHpdProbed=1`、`DockHpd=1`；
+   - `DockChildren=2`；`QChildRelations` 字节数应含 2 个 child；`DockNotifyAttempt=1`、`DockNotifyReady`、`DockNotifyChildStatus=0`、`DockNotified=1`、`ChildIndicated` 应有 target1 connected；
+   - 然后按 **Win+P → 仅第二屏幕**：期望 `DockRecFvp=1`、`DockRecFvpStep=4`、`SetTimingsPathCount=2`、`SetTimingsActiveTarget=1`、`DockSetTargetExternal=1/Target=1/Result=0`、`DockSelected/LinkTrained=1`；
+   - 若仍无 `DockRecFvp`（0xDEAD）：检查 Win+P 是否真的触发 HOTKEY/DisplaySwitch；若 OS 只发 SetTimings 而不发 Recommend，则 F2 的 recommend 路径不是可行入口，需改走 `SetTimings` 多 path（F1）或用户模式路径；
+   - 若 `DockRecFvp=0`：说明 recommend 被调用但被 F2 跳过（看 `DockRecFvpReason` 是否 FIRMWARE/UNINITIALIZED/undocked）；若 `DockRecFvp=1` 但无 `SetTimingsPathCount=2`：看 `IsSupVidPn`/`EnumCofunc`/ETW SetTimings 退出状态；
+   - 若 `DockNotifyAttempt=0`：检查 `Dock.Reported`/`Panel.ChildReported`/thread；若 `DockNotifyChildStatus != 0`：看 child 是否已被 OS 认知（`QChildRelations`/`DockChildren`）。
+7. **`DockDpUp=0/DpAltUp=0`** 的最终判定需要 switchbattery 侧（task-12/13/15 范围）：KMD build39.1 只保证不再因 `DpUp` 阻止 `Flags=3`/open_port；若 `DpAltUp` 仍 0，需结合 `DockDpEnable`（注意 0=成功）、`DockAuxReady`、`DockDiscoverMask` 与 switchbattery 的 `DpAltUp`/`DockConfigured` 状态机共同判断；本任务未改 switchbattery。
+
+### 9.6 build39.1 改动文件
+
+```
+tegra-x1-wddm/windows/dock.h            +DockHpd/HpdProbed
+tegra-x1-wddm/windows/dock.c            +HPD gate/one-time probe/UART fallthrough/notify relax/reset call/KmdBuild 391
+tegra-x1-wddm/windows/render_miniport.c +target1/2-children advertisement independent of first Start
+tegra-x1-wddm/windows/trace_compat.c    +new tripwires, KmdBuild=391
+（panel_vidpn.c / panel.c 保持 build39 的 F1/F2/F3/F8/F9.1/M1/L3 修改）
+```
+
+### 9.7 待确认/风险
+
+- build39.1 未上机；KmdBuild/BootId 实际写入需在实机看 `KmdBuild=391`/`BootId` 非空确认。
+- “插底座自动切外屏”未实现；需 Win+P/用户模式触发或后续自动隐藏内屏设计。
+- `DockDpEnable=0` 是状态成功；真正的 `DpAltUp=0` 仍需 switchbattery 侧证据。
+- `TgGpuResetTripwires` 现在在 AddDevice 调用；若 AddDevice 早于注册表/Parameters 可写，KmdBuild 仍可能写失败；上机若仍空，需把 reset 移到 `TgGpuPanelStart` 或 StartDevice（并验证 PASSIVE）；这是低成本备选。
+- `notify` 放宽后可能更早调用 `DxgkCbIndicateChildStatus`；若 OS 未就绪会返回失败并重试；需看上机 `DockNotifyChildStatus`/`ChildIndicated` 是否稳定。
