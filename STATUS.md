@@ -13,6 +13,8 @@
 
 **掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源、息屏正常；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**风扇仍 100% 满转**。最新 KMD38 / switchbattery 1.0.0.25 为 pending、**未验证**。
 
+> **2026-12-18 更新**：系统精简后，开机 CPU 从 **100% → 12%**、频率 998 → **1786 MHz**、`System` 内核线程 94–132% → **2%**，`MsMpEng`/Windows Update 不再启动；触摸键盘保留，SSH/WiFi/KMD/switchbattery/swbatt 正常。详见 `reports/slim-performance-20261218.md` 与第 5 节。
+
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
@@ -157,4 +159,42 @@ DockNotified=1, DockNotifyChildStatus=0
 4. 若 `DockHubResend` 递增但 hub 仍不枚举：改为 HPD 感知重发/DP 后重发，检查 `old_hub`/HubOn ack、必要时的 dock 复位序列。
 5. 直插 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定（`UsbPortSrcStatus=0xc0e0`、`UsbPortReady` 未出现）。
 6. 风扇接真实温度。
-7. 新建 GitHub 公开仓库 `Switch-OLED-WoA` 并 push（本地整理已完成；待 owner/URL/凭据）。
+7. 仓库已发布到 `https://github.com/Tsunami714a/Switch-OLED-WoA`；后续随验证结果持续更新。
+
+## 5. 系统精简与性能（2026-12-18）
+
+### 5.1 问题与定位
+
+- 开机后 4 核 100%、CPU 停在 998 MHz；GPU 0%、DWM 0%、磁盘 0%、无换页、可用内存 1.4–1.7 GB。
+- 最高占用是 `System`（PID 4）的单个内核线程（`ntoskrnl.exe+0x3976D0`，93–132% 内核态），不在 `tegragpurender.sys`；用户态为 `MsMpEng` 30–73%、`wuauserv` 47–52%、`services` 40–47%、`RuntimeBroker` 35%、`explorer` 25–52%、`Widgets` 63%、`msedgewebview2` 49% 等。
+- 当时 KMD 是 build37/v232（`E70078AB`），build38 未加载；switchbattery 1.0.0.25 已加载。
+- **结论：系统/软件负载（Defender + Windows Update + Widgets/WebView2 + OneDrive/Search/RuntimeBroker），不是 GPU/KMD 驱动。**
+
+### 5.2 已做精简
+
+- 在线：关闭 Defender 实时/行为/IOAV/脚本扫描并写策略；停用 `wuauserv`、`UsoSvc`、`InstallService`、`BITS`、`WaaSMedicSvc`、`DoSvc`、`DiagTrack`、`SysMain`、`WSearch`；移除 Widgets/WebExperience、Bing、GetHelp、Solitaire、People、Feedback、Maps、Xbox 系列、YourPhone、Zune 等 Appx；清空 Run/Startup，禁用 Defender/Update/OneDrive/Edge/CEIP 计划任务。
+- 离线（SD 卡插 PC，SYSTEM hive 备份后修改）：`WinDefend`、`WdNisSvc`、`MDCoreSvc`、`SecurityHealthService`、`wscsvc`、`Sense`、`WaaSMedicSvc`、`DoSvc`、`BITS`、`UsoSvc`、`InstallService`、`wuauserv`、`WSearch`、`DiagTrack`、`SysMain` 全部 `Start=4`；追加禁用打印/地图/WMP/UPnP/远程注册表/WinRM/WebClient/PCA/诊断/错误报告/Xbox/钱包/传感器/定位/CDP/WSD/时间同步/TermService/dmwappush 等。
+- 后续卸载：Edge（`MicrosoftEdge.Stable` + setup，`msedge.exe` 不存在）、Outlook Appx（残留 provisioned 记录）；OneDrive 二进制保留但无启动/进程。
+- **保留**：触摸键盘（`TextInputHost`）、SSH/WiFi、音频/HID、KMD、switchbattery/swbatt/swhid/switchaudio/switchwifi/switchbt、USB、资源管理器。
+
+### 5.3 重启后结果
+
+| 指标 | 精简前 | 精简后 |
+|---|---|---|
+| CPU 总占用 | 100% | **12%** |
+| CPU 频率 | 998 MHz | **1786 MHz** |
+| `System` 内核线程 | 93–132% | **2%** |
+| `MsMpEng` | 30–73% | **无进程** |
+| `WinDefend` | Running/Automatic | **Stopped/Manual**（MsMpEng 不启动） |
+| `wscsvc`/`SecurityHealthService`/`MDCoreSvc`/`WdNisSvc`/`Sense` | Running | **Stopped/Disabled** |
+| `wuauserv`/BITS/DoSvc/UsoSvc | Running/占 CPU | Stopped/Disabled |
+| Widgets/OneDrive/SearchIndexer | 运行 | 无进程 |
+| 触摸键盘 / SSH / WiFi / 音频 / HID | 正常 | **正常** |
+| KMD / switchbattery / swbatt | build37 / 1.0.0.25 / v5 | **不变、全部 Running** |
+
+### 5.4 风险与回滚
+
+- Defender/Windows Update/安全中心已关闭；系统不再自动更新、无实时防病毒，仅适合离线/受控测试环境。
+- `Microsoft.SecHealthUI`、`SecurityHealthService.exe`、`OneDrive` 二进制仍在系统里，但服务/启动已禁用；`WinDefend` 为 Stopped/Manual（若被拉起需复查）。
+- 回滚：用 `F:\switch-woa\backup\slim-offline-20261218\SYSTEM` 覆盖回 SYSTEM hive；日志在 `F:\switch-woa\build\offline-slim-log.txt`、`slim-apply-out.txt`、`slim-boot-check-out.txt`。
+- 详细证据/命令见 `reports/slim-performance-20261218.md`。
