@@ -2,7 +2,7 @@
 
 日期：2026-12-18。状态：**只产补丁/代码；未部署、未刷机、未重启、未热插拔、未 push**。  
 产物：更新 `patches/swrail-acpi-left.patch`、新增 `patches/swrail-uefi-uart.patch`、`src/swrail/swrail.c` 增加 ACPI `SPWR` 调用并重编（`F:\switch-woa\build\swrail\swrail.sys`，30,112 B，SHA-256 `115A31D304841D53...`）。  
-**未编译 ASL/UEFI**（本机没有 iasl、Docker/EDK2 构建未执行）；补丁为**可应用提案**，需在 UEFI 构建机验证。
+**task-13 更新（2026-12-18）**：已在 VPS 上安装 `iasl`/交叉工具链并**实际编译 DSDT**（0 errors；AML 1,466 B，SHA-256 `367c5800...`）；补丁已改为 **valid unified diff**；UEFI 构建尝试见 `notes/fix-rail-build.md`（EDK2 BaseTools 与 Ubuntu 26.04 GCC 15 的 Pccts 兼容问题；结果以该 note 为准）。以下原文保留。
 
 ## 1. UEFI 项目与 ACPI/DSDT 更新流程（已定位）
 

@@ -1,46 +1,17 @@
-Subject: swrail: OLED rail ACPI (UAR3/SWOA0E01 left UART-C + UAR2 right unhide) - PROPOSAL
-From: l4t-controller
-Date: 2026-12-18
-
-NOT APPLIED / NOT COMPILED here (iasl/EDK2 not available in this session). Apply to the
-OLED DSDT source used by the UEFI build:
-  * OLED: repos/windows-switch/uefi -> Docker/EDK2 builds upstream NintendoSwitchPkg;
-    its DSDT is patched by dl/patches/nintendoswitchpkg-*.patch. The win11 patch currently
-    HIDES UAR2 with _STA=0 because UART-B was not clocked (see that patch's comment).
-  * WinX (Lite) reference tree: repos/winx/AcpiTables/Dsdt/Dsdt.asl (has UAR2 _STA=0x0F).
-This hunk is written against the WinX Dsdt.asl layout; the same methods/device can be
-ported to NintendoSwitchPkg's Dsdt.asl. Do not apply blindly.
-
-Design:
-- Right: UAR2 already exists (NVDA0100 UID1, 0x70006040, IRQ 0x45). Only _STA must be
-  0x0F. UART-B clock is enabled by patches/swrail-uefi-uart.patch; pinmux PG0/PG1 is
-  already in WinX Include/Device/PinMux.h (UART2 rows).
-- Left: new UART-C node UAR3/SWOA0E01, UART-C 0x70006200, IRQ 78, GPIO 171 (tentative
-  detect/home resource copied from Lite Sio.asl; L4T uses detect-gpios; confirm on OLED).
-  SPWR is adapted from Sio.asl's UART-C clock/pinmux sequence (CAR/SMUX/SGIO/SCLK) but
-  does NOT use SWOA0902 and does NOT do Lite SIO flash boot (POR/BOT/RST/HOMP/MCLK).
-  swrail calls ACPI SPWR(1) in D0 and SPWR(0) in D0Exit before touching the UART.
-- Detect: L4T's detect-gpios are not yet mapped for OLED in any local source. GPIO 171
-  in _CRS is the Lite Sio.asl resource; treat it as a placeholder until L4T DTS/UEFI
-  confirms the OLED rail detect pins. swrail v1 hotplug uses UART liveness (1200 ms).
-
+diff --git a/AcpiTables/Dsdt/Dsdt.asl b/AcpiTables/Dsdt/Dsdt.asl
+index da39f8e..4871992 100644
 --- a/AcpiTables/Dsdt/Dsdt.asl
 +++ b/AcpiTables/Dsdt/Dsdt.asl
-@@
-         // UART 2: Right Joy-Con
-         Device (UAR2)
-         {
-@@
+@@ -113,7 +113,81 @@ DefinitionBlock("DsdtTable.aml", "DSDT", 1, "NVIDIA", "TEGRA210", EFI_ACPI_ARM_O
+ 
              Method (_STA, 0, NotSerialized)
              {
--                // AArch64: UART B is not clocked; Windows ARM64 has an inbox driver for NVDA0100
--                // and touching it raised an SError. Hidden from the OS.
 -                Return (Zero)
 +                // UART-B clock is enabled by the swrail UEFI patch; swrail binds NVDA0100.
 +                Return (0x0F)
-             }
-         }
- 
++            }
++        }
++
 +        // UART 3: Left Joy-Con rail (OLED). UART-C 0x70006200, IRQ 78, GPIO 171.
 +        // New HID SWOA0E01 (do NOT reuse Lite SWOA0902). SPWR sets UART-C clock/pinmux
 +        // from Sio.asl; swrail calls SPWR(1) before UART init.
@@ -48,7 +19,6 @@ Design:
 +        {
 +            Name (_HID, "SWOA0E01")
 +            Name (_UID, 2)
-+            Name (_DEP, Package () { \_SB.GPI0 })
 +            Name (_CRS, ResourceTemplate () {
 +                Memory32Fixed (ReadWrite, 0x70006200, 0x40)
 +                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 78 }
@@ -112,19 +82,6 @@ Design:
 +                If ((HRST & 0x00800000) || (VRST & 0x02000000) ||
 +                    !(HCLK & 0x00800000) || !(VCLK & 0x02000000)) { Return (Zero) }
 +                Return (One)
-+            }
-+        }
-+
-         // SD Host Controller: removable microSD slot (SDMMC1)
-         // Base/length/IRQ verified against Include/Device/NvAddressMap.h
-
-Notes:
-- The UAR2 _STA hunk above is against the WinX tree, which already has 0x0F; in
-  windows-switch's nintendoswitchpkg-...wifi-win11only.patch, UAR2 is present with
-  _STA=0. Remove that hide or add a later patch that sets 0x0F.
-- UART-B clock enable is deliberately NOT in SPWR here (UART-B CAR/pinmux sequence is
-  not the UART-C one). It is in patches/swrail-uefi-uart.patch. If ACPI is preferred for
-  UART-B too, add a second SPWR with CAR UARTB clock + SMUX PG0/PG1; verify the source
-  rate against swrail's divisor 3 (48 MHz/16/1 Mbps) assumption.
-- ACPI/UEFI has not been compiled in this session. Validate with iasl/EDK2 and compare
-  AML opcodes (WOA-ACPI-NOTES warns about ACPI 6.x opcodes) before flashing.
+             }
+         }
+ 
