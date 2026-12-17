@@ -25,6 +25,35 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 **最新实验状态**：KMD build38 与 switchbattery 1.0.0.25 已通过 `PendingFileRenameOperations` 暂存到卡上，等待一次**带底座 + HDMI + U盘的重启**验证；该次验证结果**尚未记录**。详见 `STATUS.md`。
 
+### 1.1 现在是否可以正常运行？
+
+**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源和息屏正常；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**风扇仍 100% 满转**。最新 KMD38 / switchbattery 1.0.0.25 仍为 pending、**未验证**。
+
+| 使用场景 | 现在能否正常用 | 说明 |
+|---|---|---|
+| 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
+| 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery 1.0.0.23；`ROOT\SWBATT` 不再占 BatteryClass；息屏/休眠已关闭 |
+| 底座 HDMI 外接显示 | ❌ 还不行 | DP/EDID 链路已通，但 Windows 不激活 dock target1；KMD build38 待验证 |
+| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | HubOn 只在 Ready 前发一次、HPD 掉线后不重发；switchbattery 1.0.0.25 待验证 |
+| 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
+| 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
+| 底座热插拔 | ❌ 不支持 | 拔插后底座 LED 灭、状态残留，必须整机重启 |
+
+### 1.2 正在进行的项目与进度
+
+> 进度是粗略主观估计，仅用于说明当前投入方向；以“已验证/待验证”为准。
+
+| 项目 | 目标 | 进度 | 状态 / 下一步 |
+|---|---|---|---|
+| 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
+| 底座 HDMI 输出 | 底座 HDMI 出图，Win+P/显示设置可见外接 | ~80% | 根因：`recommend_functional` 返回 NO；KMD build38 已实现推荐 target1，**pending 待带底座重启验证** |
+| 底座 USB hub | 底座 U盘/键盘枚举 | ~75% | 根因：HubOn 一次性、Ready 后不重发；switchbattery 1.0.0.25 已加重发，**pending 待验证** |
+| 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `SwBatUsbPortInit`/BQ OTG 已加；`PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 已加，待定位 |
+| 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100% 满转；温度回退 40°C 保护 |
+| 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 本仓库已发布；随验证结果持续更新 |
+
+> Switch Lite 适配项目见 [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)。
+
 ---
 
 ## 2. 仓库结构

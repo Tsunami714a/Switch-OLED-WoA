@@ -9,6 +9,35 @@
 - 底座目前卡在两个独立点：**外接 display target 未被 Windows 激活** 和 **dock USB hub 不枚举**；
 - 两个修复（KMD build38、switchbattery 1.0.0.25）已编译并 **pending 到卡上**，等待一次“带底座 + HDMI + U盘”的重启验证。
 
+## 0.1 现在是否可以正常运行
+
+**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源、息屏正常；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**风扇仍 100% 满转**。最新 KMD38 / switchbattery 1.0.0.25 为 pending、**未验证**。
+
+| 使用场景 | 现在能否正常用 | 说明 |
+|---|---|---|
+| 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
+| 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery 1.0.0.23；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
+| 底座 HDMI 外接显示 | ❌ 还不行 | DP/EDID 已通；OS 不激活 dock target1；build38 待验证 |
+| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | HubOn 只发一次；1.0.0.25 待验证 |
+| 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
+| 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
+| 底座热插拔 | ❌ 不支持 | 必须整机重启 |
+
+## 0.2 正在进行的项目与进度
+
+> 进度为粗略主观估计；以“已验证/待验证”为准。
+
+| 项目 | 目标 | 进度 | 状态 / 下一步 |
+|---|---|---|---|
+| 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
+| 底座 HDMI 输出 | 底座 HDMI 出图，Win+P/显示设置可见外接 | ~80% | KMD build38 已实现 `recommend_functional` 推荐 target1，**pending 待验证** |
+| 底座 USB hub | 底座 U盘/键盘枚举 | ~75% | switchbattery 1.0.0.25 已加 Ready 后 HubOn 重发，**pending 待验证** |
+| 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 待定位 |
+| 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100%；温度回退 40°C 保护 |
+| 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 已发布到 GitHub；随验证更新 |
+
+> Switch Lite 适配项目见 [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)。
+
 ## 1. 版本与部署状态
 
 | 组件 | 版本/构建 | SHA-256 前缀 | 大小 | 状态 |
