@@ -203,6 +203,9 @@ void TgGpuResetTripwires(void)
         "DockLinkFailures", "DockLinkRetryMs", "DockLinkBackoff",
         "DockSetTargetMappedMode", "DockPowerState", "DockPowerD0Skip",
         "ChildIndicated",
+        "DockHpdGate", "DockHpdProbed", "DockFlagsGate",
+        "DockNotifyAttempt", "DockNotifyReady", "DockStatusInvalidHpdPoll",
+        "DockChildren",
     };
     ULONG i;
     /* Bypass the first-occurrence cache on purpose: these names are distinct
@@ -210,7 +213,7 @@ void TgGpuResetTripwires(void)
     for (i = 0; i < RTL_NUMBER_OF(names); i++)
         write_named_raw(names[i], TG_TRIPWIRE_UNSET);
     /* F14: identify the image and this boot without relying on DriverVersion. */
-    write_named_raw("KmdBuild", 39);
+    write_named_raw("KmdBuild", 391);
     write_named_raw("BootId", (long)(KeQueryInterruptTime() / 10000000ULL));
 }
 

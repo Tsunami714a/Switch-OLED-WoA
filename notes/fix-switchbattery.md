@@ -1,4 +1,4 @@
-# switchbattery 1.0.0.27 修复说明（USB/HubOn + PD/I2C + DpAlt + 双 Battery）
+# switchbattery 1.0.0.27 / 1.0.0.28 修复说明（USB/HubOn + PD/I2C + DpAlt + 双 Battery）
 
 - 日期：2026-12-18；执行：audit-dock-usb（task-10）
 - 基线：`switchbattery 1.0.0.26`（已加载 `D6A817EA`，源码 `62897 B`）；KMD build37/v232；当前无底座。
@@ -140,3 +140,110 @@
 - `F:\switch-woa\build\swbatt-classfix\`（双 Battery INF/说明）
 - `F:\switch-woa\patches\switchbattery-1.0.0.27.patch`
 - `F:\switch-woa\build\i2c-drv\tegra210i2c.c`、`...\drv-up1205\...\tegra210i2c.c`（现有 `TegraI2cBusClear`）
+
+---
+
+## 7. 1.0.0.28（2026-12-18，带底座实测 1.0.0.27 后）
+
+### 7.1 1.0.0.27 实测证据（带底座、灯常亮）
+
+1.0.0.27 上机后读到（registry + USB 查询）：
+
+- `DriverVersion=27`，`DpAlt=1`，`HubResendEnabled=0`（`HubResend` 未设），`HubResendMax=2`，`DockOldHub=0`。
+- `DockPhase=10`（Ready）、`DockConfigured=1`、`DockHubReady=1`、`DockNintendo=1`、`DockLanes=2`、`DockProtocolStatus=0`、`DockInputPolicyStatus=0`、`DockHeartbeat=0x1c3`；`UsbcState=2`、`UsbcStartState=2`、`UsbcStartStatus1=0x4580`、`UsbcChanges=1`。
+- 旧 Host DP Alt trace：`DpAltTries=1`、`DpAltStep=10`、`DpAltPartner=0x57E2003`、`DpAltCfgStatus1=0x4680`、`DpAltCaps=0xc0005`、`DpAltUps=1`、`DpAltUp=0`、`DpAltDpStatus=0`。
+- `PdFailures=3`、`PdResets` 从 3 增到 **21**、`PdResetStatus=0xC00000B5`、`PdI2cError=0xC00000B5`、`PdBackoffMs=0xfa0`；`LastGaugeError=LastChargerError=0xC00000B5`，`LastCapacity=7`、`LastVoltage=0xf7a`、`LastPowerState=5`。
+- `I2C_C000_Timeouts=0x17e1 (6113)`、`LastErrorAddr=0x36`（gauge）、`Errors=0`、`Nacks=0`、`LastErrorStatus=0`；`SelfTest_BM92T_Status1=0x180`、`DpStatus=0x100`（上电初期 BM92T 还应答）。
+- KMD：`DockHpd=1`、`DockDpUp=0`、`DockDpFlags=0`、`DockOpenStatus=0`、`DockDpEpoch=1`、`DockHpdValue=0x170`、`DockSetTargetTarget=0`、`DockLinkTrained=0`、`DockSelected=0`、`DockModes=3`。
+- USB：**没有正常枚举**。present 里是 `USB\VID_0000&PID_0002\4&355858D2&0&5` = `Unknown USB Device (Device Descriptor Request Failed)`，`Problem 43 CM_PROB_FAILED_POST_START`，`LocationInformation=Port_#0005.Hub_#0001`（root port 5），`HardwareID=USB\DEVICE_DESCRIPTOR_FAILURE`；根 hub `USB\ROOT_HUB30\3&20a5d118&0&0` Started，`HardResetCount=0`。dock hub `USB\VID_057E&PID_200C\MSFT20FW1000` 仅历史记录/Disconnected（Port_#0005.Hub_#0001；历史 HardResetCount=4、DeviceSelectiveSuspended=1）；当前没有 present 的 VID_057E HID/网卡。
+
+### 7.2 根因判断（对 1.0.0.27 的修正）
+
+1. **`DpAltUp=0` 是 1.0.0.27 的回归（关键）**：1.0.0.27 把 `DpAltUp` 改成只跟 `BM_DP_STATUS` bit7（SIGNAL_ON）走；但 Aula dock 现场 `DpAltCfgStatus1=0x4680`（这是 `BM_STATUS1`：INSERT+VSAFE+SPDSNK，bit7 是 INSERT，不是 HPD），`DpAltDpStatus=0`，而 KMD 从 DPAUX 读到的真实 `DockHpd=1`。**BM92T DP_STATUS 的 SIGNAL_ON 不能当作 Aula 的 HPD**；KMD 的 AUX HPD 才是权威。
+   - KMD F13 门控要求 fresh `DpUp` + `DockHpd`；`DpAltUp=0` → `DockDpUp=0` → `DockOpenStatus=0` → F13 死锁。
+   - 1.0.0.27 的 `SwBatPdNoteFail` 还在每 3 次 I2C 失败时 `SwDockStopped` + `SwBatDpSetUp(FALSE)`，在 PD 总线已挂的情况下**周期性把 DpUp 清 0**，进一步锁死 KMD 门控；`PdResets=21` 也证明 reset 命令本身超时。
+2. **`PdResets=21` / `PdResetStatus=0xC00000B5`**：BM92T SYS_RESET 写命令也没有 ACK/超时；1.0.0.27 每 3 次失败就再 reset，形成 5s 周期空转（21 次），并把 Dock/DpUp 清掉。需要：reset 失败后**锁定不再重试**、长退避；且 PD 失败**不拆 Dock/DpUp 状态**。
+3. **`DpAlt=0` 无效的原因**：`DpAlt=0` 只关 DP Alt/Dock 流程，`SwBatUsbcStart`、`SwBatUsbcPoll`、`SwBatConfigureSink` 仍然每 500ms 读 BM92T；BM92T/PD 轮询没有被真正禁用。要隔离 PD/BM 必须新增 **`PdPoll=0`**（完全跳过 BM92T I2C），`DpAlt=0` + `PdPoll=0` 才是“无 PD/DP”。
+4. **I2C1 全设备超时（gauge 0x36/charger 0x6B/BM92T 0x18）**：`I2C_C000_Timeouts=6113`、`LastErrorAddr=0x36`、`Errors/Nacks=0`；说明不是 NACK，而是总线/控制器超时；`TegraI2cBusClear` 在超时路径有执行，但未恢复。当前根因不能只归因于 DP Alt；需要 `PdPoll=0` / `PdReset=0` / KMD off / `tegra210i2c` 重启的 A/B 来区分 BM92T 轮询、KMD 干扰、I2C 控制器/硬件。
+5. **Hub 枚举不是 HubOn 重发问题**：`DockHubReady=1` 只是 HubOn ACK；当前 USB 在 root port 5 的 **descriptor 阶段失败**，没有 present 的 VID_057E 设备。`HubResend` 默认 0 不是当前关键；重点转向 USB2 PHY/port5/pad/供电/DP bring-up 干扰、HardReset/selective suspend、KMD dock path off 的 A/B。
+6. **历史对比**：20:13 唯一一次 hub 枚举是 **1.0.0.19 + KMD build26（无 open_port）**，当时 `DpAltUp=1`、`UsbcState=0`；后续 boot 多为 `UsbcState=2`、`DpAltUp=0` 或 KMD F13 状态不同。当前 KMD `DockOpenStatus=0` 说明 open_port 没跑，**不能用“KMD open_port 当前已跑”解释本轮失败**；仍需 A/B 验证 DpUp 恢复后 KMD 打开 port 是否影响 USB。
+
+### 7.3 1.0.0.28 代码改动
+
+- **DpAltUp 回调恢复（给 KMD）**：
+  - `SwBatDpAltEnter` 成功配置 DP Alt（step 10）后 `SwBatDpSetUp(Dev, TRUE, Dp)`；HPD 采样从 3s 缩短为 5×100ms（KMD 已有 AUX HPD；不再等 BM92T SIGNAL_ON）。
+  - `SwBatDockPoll`：`Dock.configured` 为 1 时 `SwBatDpSetUp(Dev, TRUE, Dock.dp_status)`，不再用 `BM_DP_STATUS.SIGNAL_ON` 压成 0；`DpAlt=0`/stop 时仍清 FALSE。
+  - `SwBatDpAltCheck`（BM_DP_EN）、`SwBatUsbcPoll` Host 恢复/重通知均改为按 **`BM_DP_EN`** 报 Up（Host DP Alt 已建立），不再按 SIGNAL_ON。
+  - **PD backoff 期间保持 KMD DpUp 新鲜**：`SwBatDockPoll` 在 `!SwBatPdUsable` 时若 `Dock.configured` 仍每 500ms 重发 `DpSetUp(TRUE)`；`SwBatUsbcPoll` 在 backoff 时若 `DpUp` 也重发。防止 PD I2C 超时导致 KMD 的 7s 新鲜度检查过期、F13 再次关门。
+- **PD 失败不再拆 Dock/DpUp**：
+  - `SwBatPdNoteFail` 不再 `SwDockStopped`、不再 `SwBatDpSetUp(FALSE)`；保留 `Dock` 状态；`Dock` 的 `Get` 仍然由 `SwBatDockPoll` 刷新。
+  - `SYS_RESET` 失败后 `PdResetBlocked=TRUE`，退避 **30s**，不再每 5s 重试；成功读取后 `SwBatPdNoteOk` 清 `PdResetBlocked`。
+  - 新增 `PdReset=0`（跳过 SYS_RESET）和 `PdPoll=0`（完全停止 BM92T/PD/DP I2C 轮询，仅保留 gauge/charger/BQ；`SwBatUsbcStart` 设 BQ charge 并直接返回）。两个值默认 **1**；均需驱动重新加载/重启后生效（`SwBatUsbcStart` 读取）。
+- **A/B 观测 trace**：`PdPollEnabled`、`PdResetEnabled`、`DpAllowed`、`UsbcPdPollDisabled`、`UsbcPdBackoff`、`DockPdPollDisabled`、`DockPdBackoff`、`PdResetBlocked`、`PdResetSkipped`、`PdResetStatus`、`PdResets`；`DockHeartbeat`/`DockI2cErrors` 保留。
+- **HubResend / HubOn**：本次不改语义；默认仍 0（`HubResend=1` 仅 opt-in）；不把 HubOn 重发当作 Hub 枚举修复。
+- **i2c 驱动**：未改 `tegra210i2c`（范围外）；`TegraI2cBusClear` 仍在超时路径；A/B 再决定是否做控制器 reset/更激进恢复。
+
+### 7.4 1.0.0.28 产物与 hash
+
+| 文件 | 大小 | SHA-256 |
+|---|---:|---|
+| `build/switchbatt-test/switchbattery.sys` = `build/switchbatt-28-pkg/switchbattery.sys` | 60,320 | `D32D5EE4487DCE2DB0FA42181A9E4AD76616A2698E157005FB11B3BF3F9A4C19` |
+| `build/switchbatt-test/switchbattery.c`（= publish 源） | 74,283 | `27458E7639A84DC7CD52E820D9A0D73CD72D3253FBD65BAA6B8C29013A245705` |
+| `build/switchbatt-test/bm92_dock.h`（未变，= publish 源） | 15,446 | `A7E3563AFCB3843DD9F99035351888C6942C8FEDE52C74E9A97011953D334E29` |
+| `patches/switchbattery-1.0.0.28.patch`（1.0.0.27→28） | 9,291 | `2EB80AED5A76C2F6B1505B29BB10DD06EEA08ED3816064D4A3F205EA4C9AA1FE` |
+| `build/switchbatt-28-pkg/switchbattery.cat` | 2,157 | `1D038384AA124DE018DC3430199C32D7F9F444ADEA3D52A57BD32C83FFC64652` |
+| `build/switchbatt-28-pkg/switchbattery.inf`（DriverVer 1.0.0.28） | 1,184 | `97FED27D581F0E3AA271D86EF562AC20864704220EF6DF6D1E284EC9A0CD010C` |
+| 回滚 `build/switchbatt-test/switchbattery-1.0.0.27-5AD58D5B.sys` | 58,784 | `5AD58D5B21CE0C35BCB0A2B0DBC26AA74CDD1E8BC7D4336701B0CB6C9AC42D63` |
+
+- 编译/签名/测试工具链与 1.0.0.27 相同；`DriverVersion=28`；`wide.pfx` 签名（测试根不受信任属预期）；`test-bm92-dock.exe` 仍 `ALL BM92 DOCK TESTS PASSED`；patch 反向 `git apply --check` 通过；源码/包在 `build/switchbatt-test`、`build/switchbatt-28-pkg`、`publish/src/switchbattery`。
+- 1.0.0.27 基线：`build/sb27-base`、`switchbattery-1.0.0.27.c/.h`、`switchbattery-1.0.0.27-5AD58D5B.sys`。
+
+### 7.5 下一步 A/B 计划（需要部署 1.0.0.28；本任务未部署/未重启/未改卡/未改系统）
+
+**统一前提**：每次改动 `PdPoll`/`PdReset`/`DpAlt`/`HubResend` 后需要**冷启动/重载 switchbattery**（`DpAllowed` 在 PrepareHardware 读；`PdPoll/PdReset/PdAllowed` 在 UsbcStart 读；不要热插拔底座）。每组记录：KMD build/hash、switchbattery sys hash、registry 值、`DockHpd/DockDpUp/DockDpFlags/DockOpenStatus/DockSetTarget*/DockLinkTrained/DockSelected/DockPhase/DockConfigured/DockHubReady/DockOldHub`、`DpAltUp/DpAltStep/DpAltDpStatus`、`PdPollEnabled/PdResetEnabled/PdFailures/PdResets/PdResetStatus/PdResetBlocked/PdBackoffMs/DockI2cErrors`、`LastGaugeError/LastChargerError/LastPowerState/LastCapacity`、`I2C_C000_Timeouts/Errors/Nacks/LastErrorAddr`、USB `pnputil /enum-devices /class USB` 与 `USB\VID_0000&PID_0002\...`、dock hub `USB\VID_057E&PID_200C\...`、`HardResetCount/DeviceSelectiveSuspended`。
+
+**T0（基线）**：1.0.0.28，`DpAlt=1`、`PdPoll=1`、`PdReset=1`、`HubResend=0`，KMD 当前 build（F13 gate：fresh DpUp + DockHpd）。
+- 预期：`DpAltUp=1`（`DockConfigured=1` 起）、`DockDpUp=1`、`DockDpFlags=3`、`DockOpenStatus` 出现；`PdResets` 不再无限增（第一次失败后 `PdResetBlocked=1`，`PdResets` 不涨）；`DpAltUp` 在 `DockPdBackoff` 期间保持 1。
+- 观察：`DockOpenStatus` 是否 0、hub 是否从 PHANTOM 变 Started、`DockLinkTrained/DockSelected` 是否出现；若 `DpAltUp=1` 但 KMD `DockDpUp=0` → 回调注册/新鲜度问题（查 `DpAltCallbackStatus`、`DpAltUps`、KMD `DockDpEpoch`）。
+
+**T1（KMD dock path off）**：同 1.0.0.28，`DpAlt=1/PdPoll=1/PdReset=1`，KMD 用“dock path off / open_port 禁用 / F13 gate 关闭”的构建（由 KMD owner 提供；记录 build/hash）。
+- 目的：把 KMD 的 DP rail/PMIC/clock/AUX/open_port 从 USB/DP 现象中剥离（F13/F8/F9 范围）。
+- 判读：
+  - T1 hub 枚举/T0 不枚举 → KMD `open_port`/DP rail/PMIC/clock/AUX 或时序影响 USB；转 KMD 侧（F13/F8/F9）。
+  - T1/T0 都不枚举 → 不是当前 KMD open_port；继续 T2/T3/C。
+
+**T2（无 BM92T/PD I2C）**：`PdPoll=0`、`DpAlt=1`（DpAlt 此时无意义）、`HubResend=0`，KMD off（同 T1）或当前。
+- 目的：停止全部 BM92T I2C，验证 I2C1 超时是否由 PD/BM92T 轮询/DP Alt/HubOn 触发。
+- 判读：`I2C_C000_Timeouts` 停止增长、`LastGaugeError/LastChargerError` 恢复 0、`LastPowerState` 随插拔变化 → BM92T/PD 路径是 I2C1 挂死触发；若仍超时 → I2C 控制器/其它设备/硬件（见 B 组）。
+
+**T3（全隔离）**：`PdPoll=0`、`DpAlt=0`、`PdReset=0`、`HubResend=0`，KMD off。
+- 目的：无 PD/DP/KMD；若 root port5 仍 descriptor fail → USB2 PHY/pad/供电/port5/dock hub 本身；若 hub 枚举 → DP/KMD/PD 路径是 USB 干扰源。
+
+**T4（复现 DpAlt=0 无效）**：`DpAlt=0`、`PdPoll=1`、KMD off；与 T2 对比。
+- 预期：仍会读 BM92T（因为 DpAlt=0 不关 `SwBatUsbcPoll`/`ConfigureSink`），`Timeouts` 仍增；证明“DpAlt=0 无效”原因是 BM 轮询未被禁用，而非 DP Alt 本身。
+
+**T5（PD reset 对比）**：`PdPoll=1`、`DpAlt=1`、`PdReset=0`，KMD off/当前，对比 T0/T1 的 `PdResets`、`PdResetStatus`、`Timeouts`。
+- 判读：`PdReset=0` 后总线/电池是否更好；若更好，说明 SYS_RESET 尝试有害；若一样，reset 不是主因。
+
+**T6（HardReset / selective suspend / port reset）**：不改 switchbattery/KMD，仅 USB 侧；可放在 T0 或 T3 条件下：
+- 记录：`HardResetCount`（root hub 当前 0；dock hub 历史 4）、`DeviceSelectiveSuspended`（dock hub 历史 1）；`USB\VID_0000&PID_0002\...` 的 `LocationInformation=Port_#0005.Hub_#0001`。
+- A：关闭 USB selective suspend（设备管理器/电源计划/注册表策略），冷启动；若 hub 枚举 → suspend 相关。
+- B：`pnputil /restart-device /instanceid "USB\ROOT_HUB30\3&20a5d118&0&0"` 或 port5/`USB\VID_0000&PID_0002` 移除后 rescan（只用可回滚方式，记录 `HardResetCount`）；若枚举 → port reset/HardReset 相关。
+- C：若 T3（无 PD/DP/KMD）仍 descriptor fail 且 T6 无效 → 转 USB2 PHY/pad/port5 供电/dock hub 硬件/firmware；检查 `swbatt` DP rail/`DP_ENABLE`（`DockDpEnable`）、XUSB pad/PHY、`usb-win11only`、`USB\ROOT_HUB30` 端口电源；这条不是 switchbattery 单驱动能修。
+
+**T7（对照）**：无底座冷启动（当前已知正常）；带底座但不接 DP/HDMI 线；带底座接 DP 线；记录 `DockHpd`/`DpAltUp`/port5。用于确认“DP 线/HPD 是否参与触发 USB 失败”。
+
+**B 组（I2C1 根因）**：
+
+- 观察 `I2C_C000_Timeouts` 增速、`LastErrorAddr`、`Errors/Nacks`、`SelfTest_BM92T_*`；A/B 条件用 T0/T1/T2/T3/T4/T5。
+- 若 T2（PdPoll=0）恢复、T0/T1 不恢复 → 触发在 **switchbattery 的 BM92T/PD 轮询**（含 DP Alt/ConfigureSink/HubOn）；进一步用 T4 区分 DP Alt 与普通 PD 轮询。
+- 若 T2 仍超时且 `LastErrorAddr` 在 0x36/0x6B/0x18 轮换 → **I2C 控制器/总线**（bus clear 未恢复）或其它共享设备/硬件；A/B：`pnputil /restart-device` 对应 `tegra210i2c` 实例（先只读定位），观察 Timeouts 是否恢复；如恢复，考虑 i2c 驱动增加控制器 reset（单独任务，本次范围外）；如不恢复，需查总线/BM92T 硬件/供电。
+- 若 T1（KMD off）恢复、T0 不恢复 → KMD DP rail/PMIC/DPAUX 与 I2C1 的耦合；转 KMD controller/DP 任务。
+- `DpAlt=0` 单独无效已由 T4 解释；不要再用 `DpAlt=0` 作为“禁 PD”开关，用 `PdPoll=0`。
+
+### 7.6 备注
+
+- 本轮**未部署 1.0.0.28**，未改卡/系统，未重启，未 push；1.0.0.27 实测数据来自 lead 的只读查询。
+- KMD F13 门控：switchbattery 现在保证 `DpAltUp=1` 且 backoff 期间每 500ms 刷新；KMD 侧仍需 `DockHpd=1` + fresh DpUp；若 `DockDpUp` 仍 0，优先查 KMD 回调注册/`DockDpEpoch`，而不是 switchbattery 的 DpUp 值。
+- `HubResend` 保持默认 0；本任务未把 HubOn 作为 Hub 枚举修复；若后续需要测试重发，用 `HubResend=1`，并在 HPD/Ready 条件下验证。
+- `tegra210i2c` 的 `TegraI2cBusClear` 现有代码（`build/i2c-drv/tegra210i2c.c:167-179,255,263`）未改；若 A/B 指向控制器，需另立 i2c 任务。
