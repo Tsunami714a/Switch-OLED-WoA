@@ -14,9 +14,9 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 ## 特别鸣谢
 
-特别感谢 **ruje0504-2** —— [mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者。该项目的 GM20B WDDM KMD、`tgd3d` 和 Mesa NVK 是本项目在 Switch OLED 上进行 Windows 11 ARM64 GPU 工作的上游基础；**WDDM KMD 主体与上游 WDDM 2.6/TDR 修正来自作者**。
+特别感谢 **ruje0504-2** —— [mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者。该项目的 GM20B WDDM KMD、`tgd3d` 和 Mesa NVK 是本项目在 Switch OLED 上进行 Windows 11 ARM64 GPU 工作的上游起点与部分基础工作；**当前 39.30 KMD 已由本项目高度重构，UMD 经过 ARM64 重建与关键兼容修复**。
 
-当时拿到的 GPU 部分只是一个有一定基础但远不完善的雏形（对 OLED 来说 WDDM 不完整、TDR 未修、底座显示未打通）；本项目在此基础上**一步一步修复、补齐和适配**：OLED 适配与移植、四类 WDDM 查询问题的定位与反馈、部分 WDDM/TDR 问题的独立修复、KMD 39.30 的 dock/DP/MPO 本地集成、ARM64 UMD 构建、60 FPS 桌面与底座显示等。当前运行栈是长期修复完善后的本地版本：**不是从零原创，也不是上游的现成可用驱动**。感谢作者的开放分享。
+当时拿到的 GPU 部分只是一个有一定基础但远不完善的雏形（对 OLED 来说 WDDM 不完整、TDR 未修、底座显示未打通）；本项目在此基础上由作者主导进行了**高度重构和大量修复、适配**：KMD 39.30 的本地 patch 覆盖 13 个文件、约 2,900 行新增/350 行删除（OLED、WDDM 合规、TDR、MPO/Present/ISR、dock/DP 等），另含四类 WDDM 查询问题的定位与反馈；UMD 为 ARM64 重新构建并做了关键兼容修复；另有 60 FPS 桌面与底座显示等。当前运行栈是高度改造后的本地版本：**不是从零原创，也不是上游的现成可用驱动**。感谢作者的开放分享。
 
 ---
 
@@ -85,7 +85,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 状态 | `HardwareStatus=0`；`BootGpuMeasuredKhz=729600`；`BootGpuRailUv=0xc3500` |
 | 面板 / 桌面 | 720×1280 面板；**60 FPS 桌面（60 Hz VSync）**，不是 Microsoft Basic Display |
 
-GPU 基础源码来自 `ruje0504-2/mesa-switch-woa`（含其 WDDM KMD 与 `tgd3d`/NVK；当时只是基础雏形）；**当前运行的 GPU 驱动栈是从上游基础一步步修改、修复、构建并适配到 Switch OLED 的**（非从零原创；KMD 39.30/v232 + ARM64 UMD `56143129…`，含本项目对 dock/DP/MPO、部分 WDDM/TDR 问题、60 FPS 桌面等工作的本地修改）。当前 dock 外接显示已可用（当前显示器 1920×1080@60Hz）。GPU 桌面正常与 60FPS 不受底座 USB/性能问题影响；详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
+GPU 基础源码来自 `ruje0504-2/mesa-switch-woa`（含其 WDDM KMD 与 `tgd3d`/NVK；当时只是基础雏形）；**当前运行的 GPU 驱动栈是以 KMD 高度重构、UMD 重建/关键修复为核心的本地版本**（非从零原创；KMD 39.30/v232 + ARM64 UMD `56143129…`，含本项目对 dock/DP/MPO、部分 WDDM/TDR 问题、60 FPS 桌面等工作的本地修改）。当前 dock 外接显示已可用（当前显示器 1920×1080@60Hz）。GPU 桌面正常与 60FPS 不受底座 USB/性能问题影响；详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
 
 ---
 
