@@ -1,0 +1,78 @@
+diff --git a/src/nouveau/tgd3d/tgd3d_device.cpp b/src/nouveau/tgd3d/tgd3d_device.cpp
+index 08297707491..434dcdb3384 100644
+--- a/src/nouveau/tgd3d/tgd3d_device.cpp
++++ b/src/nouveau/tgd3d/tgd3d_device.cpp
+@@ -5,6 +5,15 @@
+ #include "tgd3d.h"
+ 
+ #include <string.h>
++#include <windows.h>
++
++static long long now_ms(void)
++{
++   LARGE_INTEGER freq, now;
++   QueryPerformanceFrequency(&freq);
++   QueryPerformanceCounter(&now);
++   return (long long)((now.QuadPart * 1000) / freq.QuadPart);
++}
+ 
+ namespace tgd3d {
+ 
+@@ -250,7 +259,7 @@ void device_fill_table(D3D10DDI_DEVICEFUNCS *table)
+ {
+    TGD3D_DEVICE_ENTRY(table, pfnFlush, Flush);
+    TGD3D_DEVICE_ENTRY(table, pfnRelocateDeviceFuncs, RelocateDeviceFuncs);
+-   TGD3D_DEVICE_ENTRY(table, pfnCheckFormatSupport, CheckFormatSupport);
++   TGD3D_DEVICE_ENTRY(table, pfnCheckFormatSupport, CheckFormatSupport_impl);
+    TGD3D_DEVICE_ENTRY(table, pfnCheckMultisampleQualityLevels, CheckMultisampleQualityLevels);
+    table->pfnDestroyDevice = DestroyDevice;
+ }
+@@ -459,4 +468,4 @@ HRESULT APIENTRY CreateDevice(D3D10DDI_HADAPTER hAdapter, D3D10DDIARG_CREATEDEVI
+    return S_OK;
+ }
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/src/nouveau/tgd3d/tgd3d_legacy9_draw.cpp b/src/nouveau/tgd3d/tgd3d_legacy9_draw.cpp
+index 59cf2e85650..c09fc612f4c 100644
+--- a/src/nouveau/tgd3d/tgd3d_legacy9_draw.cpp
++++ b/src/nouveau/tgd3d/tgd3d_legacy9_draw.cpp
+@@ -1160,12 +1160,12 @@ static HRESULT upload_indices(LegacyDevice *dev, DrawState &s, const IndexSpan &
+    const UINT bytes = count * indices.size; // count is bounded by max_primitives.
+    // A small borrowed strip fits in one snapshot. A cut can gather without
+    // allocating an IB; a clean snapshot stays valid across the Map callback.
+-   alignas(UINT) BYTE small[index_batch_count * sizeof(UINT)];
++   alignas(UINT) BYTE small_buf[index_batch_count * sizeof(UINT)];
+    const bool smallStrip = primitive == D3DPT_TRIANGLESTRIP && count <= index_batch_count &&
+       (!indices.buffer || indices.buffer->external || indices.buffer->locked);
+    if (smallStrip) {
+-      std::memcpy(small, indices.data + size_t(indices.start), bytes);
+-      IndexSpan snapshot{small, 0, bytes, indices.size, indices.minimum, indices.vertices};
++      std::memcpy(small_buf, indices.data + size_t(indices.start), bytes);
++      IndexSpan snapshot{small_buf, 0, bytes, indices.size, indices.minimum, indices.vertices};
+       *validation = validate_indices(snapshot, count, primitive);
+       if (!validation->valid || validation->stripCut) return S_OK;
+    }
+@@ -1185,7 +1185,7 @@ static HRESULT upload_indices(LegacyDevice *dev, DrawState &s, const IndexSpan &
+       table.pfnDynamicIABufferMapDiscard(dev->handle(), *binding, 0, D3D10_DDI_MAP_WRITE_DISCARD, 0, &map);
+    if (FAILED(dev->error)) return dev->error;
+    BYTE *dst = static_cast<BYTE *>(map.pData) + *offset;
+-   if (smallStrip) std::memcpy(dst, small, bytes);
++   if (smallStrip) std::memcpy(dst, small_buf, bytes);
+    else *validation = validate_indices(indices, count, primitive, dst);
+    table.pfnDynamicIABufferUnmap(dev->handle(), *binding, 0);
+    if (pooled && SUCCEEDED(dev->error)) s.indexCursor = *offset + aligned;
+diff --git a/src/nouveau/tgd3d/tgd3d_legacy9_shader.cpp b/src/nouveau/tgd3d/tgd3d_legacy9_shader.cpp
+index 0954a23083f..0e54d6b8e2d 100644
+--- a/src/nouveau/tgd3d/tgd3d_legacy9_shader.cpp
++++ b/src/nouveau/tgd3d/tgd3d_legacy9_shader.cpp
+@@ -714,7 +714,7 @@ std::unique_ptr<dxbc_spv::ir::Builder> ShaderSource::convert(ShaderInterface *re
+    }
+    if (m_producerOutputs) {
+       ir::LowerIoPass pass(*builder);
+-      pass.resolveSemanticIo(*m_producerOutputs, true);
++      pass.resolveSemanticIo(*m_producerOutputs);
+       pass.resolveMismatchedIo(ir::ShaderStage::eVertex, *m_producerOutputs);
+    }
+    if (m_linePerspective && !lower_line_perspective(*builder)) return {};

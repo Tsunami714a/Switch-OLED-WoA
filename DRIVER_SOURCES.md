@@ -8,13 +8,13 @@
 
 | 驱动/模块 | 本仓库路径 | 上游/基础 | 我们做的修改 | 许可证 |
 |---|---|---|---|---|
-| **tegragpurender**（KMD，WDDM display/miniport） | `src/mesa-switch-woa/tegra-x1-wddm/` | `ruje0504-2/mesa-switch-woa`，分支 `build25-dock`；`upstream/main` 无 dock 代码 | 本地 Aula dock/DP 集成；`dock.c`、`panel_vidpn.c`（build37 → build38 的 `recommend_functional` 等） | Mesa MIT + 每文件 SPDX；部分 GPL-2.0-only/GPL-2.0（见 `LICENSE.md`） |
+| **tegragpurender**（KMD，WDDM display/miniport） | `src/mesa-switch-woa/tegra-x1-wddm/` | `ruje0504-2/mesa-switch-woa`，分支 `build25-dock`；`upstream/main` 无 dock 代码 | 本地 Aula dock/DP 集成；39.30：ISR MPO2+PresentId、Present 直通、真实 source0、0x600 修复/重训/断开/计数拆分/只读诊断 trace 等（`dock.c`、`panel_scanout.c`、`panel_vidpn.c`、`present.c` 等） | Mesa MIT + 每文件 SPDX；部分 GPL-2.0-only/GPL-2.0（见 `LICENSE.md`） |
 | **switchbattery**（电池/BM92T/BQ24193/DP 回调） | `src/switchbattery/` | `ruje0504-2/winx` `WindowsDrivers/t214/Hoag/drivers/SwitchBattery/src/`（commit `11f0045` / `c029710`）；`bm92_dock.h` 源自 CTCaer `bm92txx.c` / Switchroot | 1.0.0.18 → 1.0.0.25：BM92T/BQ、DP Alt 回调、HubOn 重发、`SwBatUsbPortInit`、`DbgStage` 等 | GPL-2.0（WinX）；`bm92_dock.h` GPL-2.0-or-later |
 | **swbatt**（电池/风扇/DP rail 供电桥） | `src/swbatt/swbatt.c` | `DanilKhmyrov/windows-switch` `drivers/swbatt/swbatt.c` | 本地 I2C1-off 变体（DP/PD 交给 switchbattery）、DP rail supply 预置、GPU PMIC bridge 等 | GPL-2.0（`windows-switch`） |
 | **swhid**（HID/输入） | `src/windows-switch/drivers/swhid/` | `DanilKhmyrov/windows-switch` `drivers/swhid/swhid.c` | I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（swbatt/swhid 共享） | GPL-2.0（`windows-switch`） |
 | **windows-switch 基础版 swbatt/swhid** | `src/windows-switch/drivers/` | `DanilKhmyrov/windows-switch` | 作为上面两个驱动的对照/基础保留 | GPL-2.0 |
 
-> **GPU 驱动（重点）**：`tegragpurender` KMD（当前 build37/v232，`E70078AB`，驱动版本 `0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ 配套 UMD `tegragpuno3d.dll`；**桌面 60 FPS（60 Hz VSync）**，不是 Microsoft Basic Display。详见 `reports/gpu-driver-60fps-20261218.md`。`tgd3d`/NVK 未安装在当前系统（见 `reports/gpu-driver-60fps-20261218.md`）。
+> **GPU 驱动（重点）**：`tegragpurender` KMD（当前 39.30/v232，`AA6ABA7D…`，驱动版本 `0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ 配套 UMD `TegraGpuD3DVk.dll`（当前 ARM64 `56143129…`）；**桌面 60 FPS（60 Hz VSync）**，不是 Microsoft Basic Display。详见 `reports/gpu-driver-60fps-20261218.md`、`notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64-20261219.md`。NVK 未安装。
 
 ## 2. KMD（`tegragpurender`）出处
 
@@ -31,12 +31,17 @@
     - `770e4a9c` exclusive dock target（`panel_vidpn.c`/`dock.c` 等）
   - 本地/后续提交：`78fb416592f`、`9e7607aa322`、`974132f2a25`、`8b0762877dd`、`518b2dfb94a` 等（dock provider/panel/HPD 修复）。
 - 本仓库 `src/mesa-switch-woa/tegra-x1-wddm/` 包含 `core/`、`platform/`、`windows/`、`integration/` 以及 `LICENSE.md`、`NOTICE`、`UPSTREAM.md`、`README.md`、`LICENSES/`。
-- 本地未提交改动（当前工作区）只涉及：
-  - `tegra-x1-wddm/windows/dock.c`
-  - `tegra-x1-wddm/windows/panel_vidpn.c`
-  - 对应 diff 见 `patches/dock-kmd-build38.patch`（build38 的 `recommend_functional` 推荐 source0→target1 就在其中）。
-- 构建产物（不随仓库分发）：build37/v232 `E70078AB...`（424,352 B，已验证稳定）、build38 `BF6CC706...`（424,864 B，pending 未验证）。
+- 39.30 本地改动涉及：`tegra-x1-wddm/platform/t210_dp_link.c`、`t210_dp_video.c` 与 `windows/{adapter,allocation,dock,dock.h,panel,panel_scanout,panel_vidpn,platform_adapter,present,render_miniport,trace_compat}.c`；对应 diff 见 `patches/dock-kmd-build39.30.patch`（含只读像素/寄存器诊断 trace）。
+- 构建产物（不随仓库分发）：KMD 39.30 `AA6ABA7D...`（468,384 B，当前运行，外屏工作）；pre-trace `13EDD4DC...`（467,360 B）；39.29 `CC1D55FF...`（464,288 B，备份）。
 - 许可证：`tegra-x1-wddm/LICENSE.md` 说明 NVK transport/build 改动沿用 Mesa MIT；驱动 core/WDDM 按每文件 SPDX；T214 power 与 KMDF probe 为 GPL-2.0-only；KMDF shim + SwitchFan 板级集成为 GPL-2.0。原始文本在 `LICENSES/` 与 `src/mesa-switch-woa/tegra-x1-wddm/LICENSES/`。
+
+### 2.1 tgd3d UMD（`TegraGpuD3DVk.dll`）
+
+- 源码：`ruje0504-2/mesa-switch-woa` 的 `src/nouveau/tgd3d`（本仓库只放兼容修复补丁，不展开完整 Mesa 树）。
+- 修复：`patch` 见 `patches/tgd3d-arm64ec-build25-fix-20261219.patch`（ARM64EC 构建兼容）与 `patches/tgd3d-arm64-build25-20261219.patch`（同一组 tgd3d 源码修复，用于 ARM64 构建）。
+- 构建：`scripts/build-tgd3d-arm64.ps1` + `scripts/arm64-windows-f.txt`（ARM64）；`mesa-build/build-tgd3d-arm64ec.ps1` + `arm64ec-windows-f.txt`（EC，历史）。
+- 产物：ARM64 `56143129...`（2,245,024 B，DWM/外屏当前使用）；旧 ARM64 `40F9AFDA...`（1,782,688 B）；ARM64EC `176E06F2...`（2,364,320 B，不能作为 DWM UMD）。
+- 详见 `notes/tgd3d-arm64-20261219.md` 与 `notes/tgd3d-arm64ec-20261219.md`（含更正）。
 
 ## 3. switchbattery 出处
 
@@ -74,7 +79,7 @@
 
 ## 6. 相关补丁与报告
 
-- `patches/dock-kmd-build38.patch`：KMD `dock.c`/`panel_vidpn.c` 当前 diff。
+- `patches/dock-kmd-build39.30.patch`：KMD 39.30 当前 diff（含只读诊断 trace）；`patches/dock-kmd-build39.29.patch` 等为历史版本。
 - `patches/windows-switch-swbatt-swhid.patch`：`windows-switch` 的 `drivers/swbatt/swbatt.c`、`drivers/swhid/swhid.c` 当前 diff。
 - `patches/switchbattery-1.0.0.27.patch`、`-1.0.0.28.patch`、`-1.0.0.29.patch`、`-1.0.0.30.patch`：switchbattery 逐版本 diff（27→28→29→30）；`patches/swbatt-v6.patch`：swbatt v5→v6。
 - `patches/local-host-build.patch`：本地构建相关补丁。

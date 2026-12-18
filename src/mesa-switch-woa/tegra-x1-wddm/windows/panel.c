@@ -1,4 +1,4 @@
-﻿/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT */
 #include "adapter.h"
 #include "allocation.h"
 #include "../platform/t214_resources.h"
@@ -84,7 +84,7 @@ static VOID quiesce_vblank(TG_GPU_ADAPTER *adapter)
 NTSTATUS TgGpuPanelStart(TG_GPU_ADAPTER *adapter)
 {
     PAGED_CODE();
-    TgGpuRecordValue("KmdCanaryPanelStart",3929);
+    TgGpuRecordValue("KmdCanaryPanelStart",3930);
     if (!adapter)
         return STATUS_INVALID_PARAMETER;
     if (adapter->Panel.Dc.owned)
@@ -302,7 +302,7 @@ static NTSTATUS query_children(PVOID context, PDXGK_CHILD_DESCRIPTOR children, U
         return STATUS_INVALID_PARAMETER;
     if (!adapter->Panel.ChildReported)
         return STATUS_DEVICE_NOT_READY;
-    TgGpuRecordValue("KmdCanaryQueryChildren",3929);
+    TgGpuRecordValue("KmdCanaryQueryChildren",3930);
     TgGpuRecordValue("QChildRelations",1);
     TgGpuRecordValue("QChildRelationsBytes",(long)bytes);
     TgGpuRecordValue("BootTargetId",(long)adapter->Panel.Boot.TargetId);

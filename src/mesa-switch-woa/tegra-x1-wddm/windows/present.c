@@ -10,7 +10,6 @@
 #include "../platform/t214_resources.h"
 #include "../platform/t214_dc.h"
 extern void TgGpuRecordValue(const char *,long);
-extern ULONG TgGpuQueryPresentFlipCfg(void);
 
 #define PRESENT_MAGIC 0x50724754u
 #define WINDOW_COPY_MAGIC 0x57634754u
@@ -51,7 +50,7 @@ NTSTATUS APIENTRY TgGpuDdiPresent(HANDLE context,DXGKARG_PRESENT *a)
         TG_GPU_ADAPTER *ad=(TG_GPU_ADAPTER *)c->Device->Engine;
         TgGpuRecordValue("PresentCalls",(long)InterlockedIncrement(&ad->Dock.PresentCalls));
         ad->Dock.PresentSource=-1;
-        if(a&&(a->Flags.FlipWithMultiPlaneOverlay||a->Flags.FlipWithMultiPlaneOverlay)) {
+        if(a&&a->Flags.FlipWithMultiPlaneOverlay) {
             const DXGK_PRESENTMULTIPLANEOVERLAYINFO *mi=a->pPresentMultiPlaneOverlayInfo;
             if(mi) ad->Dock.PresentSource=(LONG)mi->VidPnSourceId;
         }
@@ -89,69 +88,15 @@ NTSTATUS APIENTRY TgGpuDdiPresent(HANDLE context,DXGKARG_PRESENT *a)
      * There is no DMA work here. The scheduled panel DDI still validates
      * allocation residency/layout and reports completion only after latch. */
     if(a->Flags.Flip && !(a->Flags.Value&~flips.Value) && !a->pDmaBuffer && !a->MultipassOffset) {
+        /* 39.30: external and internal flips use the same path. The actual
+         * scanout switch is performed by the scheduler's scheduled
+         * set_primary / set_primary_mpo call, which ends in flip() ->
+         * TgGpuDockFlip. 39.23-39.29's A/B/C modes flipped stale addresses
+         * from this DDI or forced DWM onto the broken Blt redirect. */
         TG_GPU_ADAPTER *ad=(c&&c->Device&&c->Device->Engine)?(TG_GPU_ADAPTER *)c->Device->Engine:NULL;
-        if(ad) {
-            const ULONG cfg=TgGpuQueryPresentFlipCfg(); /* 1=A, 2=B(default), 3=C */
-            const ULONG mode=(cfg==1)?1:(cfg==3)?3:2;
-            ad->Dock.PresentFlipMode=(LONG)mode;
-            ad->Dock.PFModeRead=(LONG)cfg;
-            TgGpuRecordValue("PresentFlipMode",(long)mode);
-            TgGpuRecordValue("PFModeRead",(long)cfg);
-            if(ad->Dock.Selected) {
-                if(mode==1||mode==3) {
-                    /* A/C: refuse external Present Flip (A is test-only; C refuses both). */
-                    ad->Dock.PFAction=(mode==1)?1:3;
-                    ad->Dock.PresentFlipHandled=0;ad->Dock.PresentFlipAddr=0;
-                    ad->Dock.PresentFlipResult=STATUS_NOT_SUPPORTED;ad->Dock.PresentResultLast=STATUS_NOT_SUPPORTED;
-                    TgGpuRecordValue("PFAction",ad->Dock.PFAction);
-                    TgGpuRecordValue("PresentFlipHandled",0);
-                    TgGpuRecordValue("PresentFlipAddr",0);
-                    TgGpuRecordValue("PresentFlipResult",(long)STATUS_NOT_SUPPORTED);
-                    TgGpuRecordValue("PresentResult",(long)STATUS_NOT_SUPPORTED);
-                    return STATUS_NOT_SUPPORTED;
-                }
-                /* B (default): direct flip with the last known scan address.
-                 * If no address is known yet, never return NOT_SUPPORTED; arm a
-                 * deferred flip so the PASSIVE poll retries. */
-                UINT64 addr=ad->Dock.Displayed.Address?ad->Dock.Displayed.Address:(UINT64)(ULONG)ad->Dock.MpoAddrLast;
-                UINT pitch=ad->Dock.Displayed.Pitch?ad->Dock.Displayed.Pitch:(ad->Dock.PresentDstScanPitch?ad->Dock.PresentDstScanPitch:5120);
-                ad->Dock.PresentDstScanAddr=(LONG)(ULONG)addr;
-                if(addr) {
-                    TG_DOCK_FLIP f={.Address=addr,.Pitch=pitch,.Visible=TRUE};
-                    NTSTATUS r=TgGpuDockFlip(ad,&f,FALSE);
-                    ad->Dock.PFAction=2;
-                    ad->Dock.PresentFlipHandled=1;ad->Dock.PresentFlipAddr=(LONG)addr;
-                    ad->Dock.PresentFlipPitch=(LONG)pitch;
-                    ad->Dock.PresentFlipResult=r;ad->Dock.PresentResultLast=r;
-                    ad->Dock.PresentFlipAfterCopy=1;
-                    TgGpuRecordValue("PFAction",2);
-                    TgGpuRecordValue("PresentFlipHandled",1);
-                    TgGpuRecordValue("PresentFlipAddr",(long)addr);
-                    TgGpuRecordValue("PresentFlipResult",(long)r);
-                    TgGpuRecordValue("PresentResult",(long)r);
-                    return r;
-                }
-                ad->Dock.PFAction=4;
-                ad->Dock.PresentFlipHandled=0;ad->Dock.PresentFlipAddr=0;
-                ad->Dock.PresentFlipPending=1;ad->Dock.PresentFlipDeferred=1;
-                ad->Dock.PresentCopyDone=0;ad->Dock.PresentFlipTries=0;
-                ad->Dock.PresentFlipAddr=0;ad->Dock.PresentFlipPitch=(LONG)pitch;
-                ad->Dock.PresentFlipDue=KeQueryInterruptTime()+1000000;
-                ad->Dock.PresentFlipResult=STATUS_PENDING;ad->Dock.PresentResultLast=STATUS_SUCCESS;
-                TgGpuRecordValue("PFAction",4);
-                TgGpuRecordValue("PresentFlipHandled",0);
-                TgGpuRecordValue("PresentFlipResult",(long)STATUS_PENDING);
-                TgGpuRecordValue("PresentResult",(long)STATUS_SUCCESS);
-                return STATUS_SUCCESS;
-            }
-            /* internal or no external selected: original path */
-            ad->Dock.PFAction=0;
-            ad->Dock.PresentFlipHandled=0;
-            ad->Dock.PresentFlipResult=STATUS_SUCCESS;
-            ad->Dock.PresentResultLast=STATUS_SUCCESS;
-            TgGpuRecordValue("PFAction",0);
-            TgGpuRecordValue("PresentFlipHandled",0);
-            TgGpuRecordValue("PresentFlipResult",(long)STATUS_SUCCESS);
+        if(ad&&ad->Dock.Selected) {
+            (VOID)InterlockedIncrement(&ad->Dock.PresentFlipPassExt);
+            TgGpuRecordValue("PresentFlipPassExt",(long)ad->Dock.PresentFlipPassExt);
         }
         TgGpuRecordValue("PresentResult",(long)STATUS_SUCCESS);
         return STATUS_SUCCESS; /* Panel DDIs perform the scheduled MMIO flip. */
@@ -202,90 +147,25 @@ NTSTATUS APIENTRY TgGpuDdiPresent(HANDLE context,DXGKARG_PRESENT *a)
         default: return STATUS_NOT_SUPPORTED;
         }
     }
-    /* 39.27: DWM's Present Blt dst is the GDI shadow GPU VA (0x20000), while
-     * the scanout primary is MpoAddr/Displayed. Redirect the copy destination
-     * to the current scan address (when it is GPU-addressable) so the content
-     * that is flipped is the content that was just written. */
-    TG_GPU_ADAPTER *present_ad=(c->Device&&c->Device->Engine)?(TG_GPU_ADAPTER *)c->Device->Engine:NULL;
-    TG_GPU_PRIMARY_ALLOCATION_REQUEST dst_alloc={0};
-    UINT64 scan=0; UINT scan_pitch=0; LONG fallback=0;
-    NTSTATUS get_status=STATUS_UNSUCCESSFUL, resolve_status=STATUS_UNSUCCESSFUL;
-    UINT64 copy_dst_va=(UINT64)(ULONG_PTR)dst->AllocationVirtualAddress;
-    UINT dest_w=destination.Width,dest_h=destination.Height,dest_pitch=destination.Pitch;
-    D3DDDIFORMAT dest_format=destination.Format;
-    if(present_ad) {
-        present_ad->Dock.DstFormat=(LONG)destination.Format;
-        present_ad->Dock.DisplayedFormat=(LONG)present_ad->Dock.Displayed.Format;
-        if(present_ad->Dock.Selected) {
-            get_status=TgGpuGetScanoutSurface(&present_ad->Engine,dst->hDeviceSpecificAllocation,&dst_alloc);
-            if(NT_SUCCESS(get_status)) {
-                scan_pitch=dst_alloc.Pitch;
-                resolve_status=TgGpuResolveScanoutAddress(&present_ad->Tables,
-                    (UINT64)dst->AllocationVirtualAddress,dst_alloc.Buffer.bytes,&scan);
-                if(!NT_SUCCESS(resolve_status)) scan=0;
-            }
-            present_ad->Dock.PresentDstAllocSeg=0;
-            present_ad->Dock.PresentDstAllocOff=(LONG)(ULONG)dst->AllocationVirtualAddress;
-            present_ad->Dock.PresentDstAllocBytes=(LONG)(ULONG)dst_alloc.Buffer.bytes;
-            present_ad->Dock.PresentDstAllocWidth=(LONG)dst_alloc.Width;
-            present_ad->Dock.PresentDstAllocHeight=(LONG)dst_alloc.Height;
-            present_ad->Dock.PresentDstAllocPitch=(LONG)dst_alloc.Pitch;
-            present_ad->Dock.PresentDstAllocFormat=(LONG)dst_alloc.Format;
-            present_ad->Dock.PresentDstGetStatus=(LONG)get_status;
-            present_ad->Dock.PresentDstResolveStatus=(LONG)resolve_status;
-            TgGpuRecordValue("PresentDstAllocSeg",0);
-            TgGpuRecordValue("PresentDstAllocOff",(long)dst->AllocationVirtualAddress);
-            TgGpuRecordValue("PresentDstAllocBytes",(long)dst_alloc.Buffer.bytes);
-            TgGpuRecordValue("PresentDstAllocWidth",(long)dst_alloc.Width);
-            TgGpuRecordValue("PresentDstAllocHeight",(long)dst_alloc.Height);
-            TgGpuRecordValue("PresentDstAllocPitch",(long)dst_alloc.Pitch);
-            TgGpuRecordValue("PresentDstAllocFormat",(long)dst_alloc.Format);
-            TgGpuRecordValue("PresentDstGetStatus",(long)get_status);
-            TgGpuRecordValue("PresentDstResolveStatus",(long)resolve_status);
-            if(!scan) {
-                if(present_ad->Dock.Displayed.Address) {
-                    scan=present_ad->Dock.Displayed.Address;
-                    scan_pitch=present_ad->Dock.Displayed.Pitch?present_ad->Dock.Displayed.Pitch:(dst_alloc.Pitch?dst_alloc.Pitch:destination.Pitch);
-                    fallback=1;
-                } else if(present_ad->Dock.MpoAddrLast) {
-                    scan=(UINT64)(ULONG)present_ad->Dock.MpoAddrLast;
-                    scan_pitch=dst_alloc.Pitch?dst_alloc.Pitch:(destination.Pitch?destination.Pitch:5120);
-                    fallback=2;
-                }
-            }
-            /* Redirect the GPU copy to the scan primary only if that address is
-             * a usable GPU VA (surface_va range check); otherwise copy shadow. */
-            if(scan&&surface_va(c,(UINT64)(ULONG)scan,destination.Buffer.bytes))
-                copy_dst_va=(UINT64)(ULONG)scan;
-            else
-                scan=0;
-            present_ad->Dock.PresentDstScanAddr=(LONG)(ULONG)scan;
-            present_ad->Dock.PresentDstScanPitch=(LONG)scan_pitch;
-            present_ad->Dock.PresentDstResolveFallback=fallback;
-            present_ad->Dock.PresentShadowToPrimary=(copy_dst_va!=(UINT64)(ULONG_PTR)dst->AllocationVirtualAddress)?1:0;
-            if(scan&&present_ad->Dock.PresentShadowToPrimary) {
-                /* 39.28: the copy must use the SCAN primary's geometry, not the
-                 * shadow's (DstP=2880 vs DstScanP=5120 was corrupting the image). */
-                const struct tg_dp_mode *dm=present_ad->Dock.ActiveMode?tg_dp_mode(present_ad->Dock.ActiveMode):NULL;
-                dest_w=dm?dm->width:destination.Width;
-                dest_h=dm?dm->height:destination.Height;
-                dest_pitch=scan_pitch?scan_pitch:(dm?dm->width*4:destination.Pitch);
-                dest_format=present_ad->Dock.MpoFormatLast?(D3DDDIFORMAT)present_ad->Dock.MpoFormatLast:(dst_alloc.Format?dst_alloc.Format:destination.Format);
-            }
-            present_ad->Dock.PresentCopyPitch=(LONG)dest_pitch;
-            present_ad->Dock.PresentCopyFormat=(LONG)dest_format;
-            present_ad->Dock.PresentCopySrc=(LONG)(ULONG_PTR)src->AllocationVirtualAddress;
-            present_ad->Dock.PresentCopyDst=(LONG)(ULONG)copy_dst_va;
-            present_ad->Dock.PresentCopyStatus=(LONG)STATUS_SUCCESS;
-            TgGpuRecordValue("PresentDstScanAddr",(long)scan);
-            TgGpuRecordValue("PresentDstScanPitch",(long)scan_pitch);
-            TgGpuRecordValue("PresentDstResolveFallback",fallback);
-            TgGpuRecordValue("PresentShadowToPrimary",present_ad->Dock.PresentShadowToPrimary);
-            TgGpuRecordValue("PresentCopySrc",(long)src->AllocationVirtualAddress);
-            TgGpuRecordValue("PresentCopyDst",(long)copy_dst_va);
-            TgGpuRecordValue("PresentCopyStatus",(long)STATUS_SUCCESS);
-            TgGpuRecordValue("DstFormat",(long)destination.Format);
-            TgGpuRecordValue("DisplayedFormat",(long)present_ad->Dock.Displayed.Format);
+    /* 39.30: the GDI/window copy always targets the destination allocation the
+     * OS supplied. 39.27-39.29 redirected it to Displayed.Address/MpoAddrLast,
+     * which are DC scan PHYSICAL addresses on this GpuMmu driver, not GPU VAs.
+     * That wrote into unrelated DWM address space and could never update the
+     * scanout surface. Keep this path as a plain source->destination copy. */
+    const UINT64 copy_dst_va=(UINT64)(ULONG_PTR)dst->AllocationVirtualAddress;
+    const UINT dest_w=destination.Width,dest_h=destination.Height,dest_pitch=destination.Pitch;
+    const D3DDDIFORMAT dest_format=destination.Format;
+    {
+        TG_GPU_ADAPTER *present_ad=(c->Device&&c->Device->Engine)?(TG_GPU_ADAPTER *)c->Device->Engine:NULL;
+        if(present_ad) {
+            present_ad->Dock.DstFormat=(LONG)destination.Format;
+            present_ad->Dock.DisplayedFormat=(LONG)present_ad->Dock.Displayed.Format;
+            present_ad->Dock.PresentDstAddr=(LONG)(ULONG_PTR)dst->AllocationVirtualAddress;
+            present_ad->Dock.PresentSrcAddr=(LONG)(ULONG_PTR)src->AllocationVirtualAddress;
+            present_ad->Dock.PresentDstPitch=(LONG)destination.Pitch;
+            TgGpuRecordValue("PresentDstAddr",(long)dst->AllocationVirtualAddress);
+            TgGpuRecordValue("PresentSrcAddr",(long)src->AllocationVirtualAddress);
+            TgGpuRecordValue("PresentDstPitch",(long)destination.Pitch);
         }
     }
     struct tg_gpu_present_blit plan;
@@ -298,35 +178,6 @@ NTSTATUS APIENTRY TgGpuDdiPresent(HANDLE context,DXGKARG_PRESENT *a)
        !surface_va(c,src->AllocationVirtualAddress,source.Buffer.bytes) ||
        !surface_va(c,copy_dst_va,destination.Buffer.bytes))return STATUS_INVALID_PARAMETER;
     const BOOLEAN opaque=source.Format==D3DDDIFMT_X8R8G8B8 && dest_format==D3DDDIFMT_A8R8G8B8;
-    {
-        TG_GPU_ADAPTER *ad=(c->Device&&c->Device->Engine)?(TG_GPU_ADAPTER *)c->Device->Engine:NULL;
-        if(ad) {
-            const ULONG cfg=TgGpuQueryPresentFlipCfg();
-            const ULONG mode=(cfg==1)?1:(cfg==3)?3:2;
-            ad->Dock.PresentFlipMode=(LONG)mode;
-            ad->Dock.PFModeRead=(LONG)cfg;
-            ad->Dock.PFAction=(mode==3)?3:0;
-            TgGpuRecordValue("PFModeRead",(long)cfg);
-            TgGpuRecordValue("PFAction",(long)ad->Dock.PFAction);
-            ad->Dock.PresentDstAddr=(LONG)(ULONG_PTR)dst->AllocationVirtualAddress;
-            ad->Dock.PresentSrcAddr=(LONG)(ULONG_PTR)src->AllocationVirtualAddress;
-            ad->Dock.PresentDstPitch=(LONG)destination.Pitch;
-            TgGpuRecordValue("PresentFlipMode",(long)mode);
-            TgGpuRecordValue("PresentDstAddr",(long)dst->AllocationVirtualAddress);
-            TgGpuRecordValue("PresentSrcAddr",(long)src->AllocationVirtualAddress);
-            TgGpuRecordValue("PresentDstPitch",(long)destination.Pitch);
-            if(mode==3&&ad->Dock.Selected) {
-                /* C: redirect external Blt/DMA too, forcing SetVidPnSourceAddress/MPO. */
-                ad->Dock.PresentFlipHandled=0;ad->Dock.PresentFlipAfterCopy=0;ad->Dock.PresentFlipAddr=0;
-                ad->Dock.PresentFlipResult=STATUS_NOT_SUPPORTED;ad->Dock.PresentResultLast=STATUS_NOT_SUPPORTED;
-                TgGpuRecordValue("PresentFlipHandled",0);
-                TgGpuRecordValue("PresentFlipAfterCopy",0);
-                TgGpuRecordValue("PresentFlipResult",(long)STATUS_NOT_SUPPORTED);
-                TgGpuRecordValue("PresentResult",(long)STATUS_NOT_SUPPORTED);
-                return STATUS_NOT_SUPPORTED;
-            }
-        }
-    }
     const UINT packet_words=rotation==180?TG_GPU_PRESENT_HALFTURN_WORDS:((opaque||swap_red_blue)?17:13);
     /* Screen-to-screen overlap is not advertised. Shadow/primary ranges are
      * distinct; reject overlap before emitting any commands. */
@@ -390,47 +241,19 @@ encoded:
         a->MultipassOffset=next;
     }
     NTSTATUS result=next==total?STATUS_SUCCESS:STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
-    if(present_ad) {
-        present_ad->Dock.PresentCopyStatus=(LONG)result;
-        if(result==STATUS_SUCCESS&&present_ad->Dock.Selected) {
-            if(!scan) {
-                present_ad->Dock.PresentFlipAfterCopy=1;
-                present_ad->Dock.PresentFlipHandled=0;
-                present_ad->Dock.PresentFlipPending=1;
-                present_ad->Dock.PresentFlipDeferred=1;
-                present_ad->Dock.PresentCopyDone=0;
-                present_ad->Dock.PresentFlipTries=0;
-                present_ad->Dock.PresentFlipAddr=0;
-                present_ad->Dock.PresentFlipPitch=(LONG)(destination.Pitch?destination.Pitch:5120);
-                present_ad->Dock.PresentFlipDue=KeQueryInterruptTime()+1000000;
-                present_ad->Dock.PresentFlipResult=STATUS_PENDING;
-                present_ad->Dock.PresentResultLast=STATUS_SUCCESS;
-                TgGpuRecordValue("PresentFlipAfterCopy",1);
-                TgGpuRecordValue("PresentFlipDeferred",1);
-                TgGpuRecordValue("PresentCopyDone",0);
-                TgGpuRecordValue("PresentFlipHandled",0);
-                TgGpuRecordValue("PresentFlipResult",(long)STATUS_PENDING);
-                TgGpuRecordValue("PresentResult",(long)STATUS_SUCCESS);
-                return STATUS_SUCCESS;
-            }
-            present_ad->Dock.PresentFlipAddr=(LONG)(ULONG)scan;
-            present_ad->Dock.PresentFlipPitch=(LONG)(scan_pitch?scan_pitch:destination.Pitch);
-            present_ad->Dock.PresentFlipAfterCopy=1;
-            present_ad->Dock.PresentFlipHandled=1;
-            present_ad->Dock.PresentFlipPending=1;
-            present_ad->Dock.PresentFlipDeferred=1;
-            present_ad->Dock.PresentCopyDone=0;
-            present_ad->Dock.PresentFlipTries=0;
-            present_ad->Dock.PresentFlipDue=KeQueryInterruptTime()+1000000;
-            present_ad->Dock.PresentFlipResult=STATUS_SUCCESS;
-            present_ad->Dock.PresentResultLast=STATUS_SUCCESS;
-            TgGpuRecordValue("PresentFlipAfterCopy",1);
-            TgGpuRecordValue("PresentFlipDeferred",1);
-            TgGpuRecordValue("PresentCopyDone",0);
-            TgGpuRecordValue("PresentFlipHandled",1);
-            TgGpuRecordValue("PresentFlipAddr",(long)scan);
-            TgGpuRecordValue("PresentFlipResult",(long)STATUS_SUCCESS);
-            TgGpuRecordValue("PresentResult",(long)STATUS_SUCCESS);
+    {
+        TG_GPU_ADAPTER *ad=(c->Device&&c->Device->Engine)?(TG_GPU_ADAPTER *)c->Device->Engine:NULL;
+        if(ad) {
+            ad->Dock.PresentCopySrc=(LONG)(ULONG_PTR)src->AllocationVirtualAddress;
+            ad->Dock.PresentCopyDst=(LONG)(ULONG)copy_dst_va;
+            ad->Dock.PresentCopyPitch=(LONG)dest_pitch;
+            ad->Dock.PresentCopyFormat=(LONG)dest_format;
+            ad->Dock.PresentCopyStatus=(LONG)result;
+            TgGpuRecordValue("PresentCopySrc",(long)src->AllocationVirtualAddress);
+            TgGpuRecordValue("PresentCopyDst",(long)copy_dst_va);
+            TgGpuRecordValue("PresentCopyPitch",(long)dest_pitch);
+            TgGpuRecordValue("PresentCopyFormat",(long)dest_format);
+            TgGpuRecordValue("PresentCopyStatus",(long)result);
         }
     }
     return result;

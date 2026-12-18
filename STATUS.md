@@ -1,26 +1,26 @@
-# 状态快照 — 2026-12-17
+# 状态快照 — 2026-12-19
 
 > 本文件记录当前运行版本、已验证/待验证内容、已知问题和下一步。
-> **最新一次实验（KMD build38 + switchbattery 1.0.0.25）尚未验证**；不要把它当成已工作的修复。
+> **2026-12-19 更新：底座 HDMI 外接显示已打通**（KMD 39.30 + 新 ARM64 UMD，V3 后外屏出完整桌面）；底座 USB hub/外接鼠标仍不枚举。
 
 ## 0. 一句话
 
-- GPU/TDR/电池/息屏链路稳定，底座 DP/EDID 链路已打通；
-- 底座目前卡在两个独立点：**外接 display target 未被 Windows 激活** 和 **dock USB hub 不枚举**；
-- 两个修复（KMD build38、switchbattery 1.0.0.25）已编译并 **pending 到卡上**，等待一次“带底座 + HDMI + U盘”的重启验证。
+- GPU/TDR/电池/息屏链路稳定；
+- **底座 HDMI 外接显示已打通**：KMD 39.30 + 新 ARM64 UMD，V3（source0→target1）后外屏显示完整桌面，DWM 稳定；
+- 底座目前仍卡在：**dock USB hub / 外接鼠标不枚举**（root port 5 `GET_DESCRIPTOR` 失败，Problem 43）；风扇仍 100%、直插 OTG 未解决。
 
 ## 0.1 现在是否可以正常运行
 
-**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源、息屏正常（switchbattery **1.0.0.30** + swbatt **v6**）；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**风扇仍 100% 满转**。最新 KMD **39.29** 已在机（外屏仍在调试）；详见 `notes/os-display-39.16-39.29-20261219.md`。
+**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源、息屏正常（switchbattery **1.0.0.30** + swbatt **v6**）；**底座 HDMI 外接显示现在可用**（KMD **39.30** + ARM64 UMD `56143129…`，V3 后外屏出图；详见 `notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64-20261219.md`）；**底座 USB hub / 外接鼠标仍不枚举**，直插 U盘 OTG 未解决，风扇仍 100% 满转。
 
 > **2026-12-18 更新**：系统精简后，开机 CPU 从 **100% → 12%**、频率 998 → **1786 MHz**、`System` 内核线程 94–132% → **2%**，`MsMpEng`/Windows Update 不再启动；触摸键盘保留，SSH/WiFi/KMD/switchbattery/swbatt 正常。详见 `reports/slim-performance-20261218.md` 与第 5 节。
 
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
-| 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
+| 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30（当前 `AA6ABA7D…`，468,384 B）；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.30** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
-| 底座 HDMI 外接显示 | ❌ 还不行 | DP/EDID 已通；OS 不激活 dock target1；build38 待验证 |
-| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | HubOn 只发一次；1.0.0.25 待验证 |
+| 底座 HDMI 外接显示 | ✅ 可以 | KMD 39.30 + ARM64 UMD `56143129…`；V3 后外屏完整桌面；DWM 稳定，用户已确认出图 |
+| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=1` 无 HPD 上升沿，audit 认为 HubOn 无关 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
 | 底座热插拔 | ❌ 不支持 | 必须整机重启 |
@@ -32,8 +32,8 @@
 | 项目 | 目标 | 进度 | 状态 / 下一步 |
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
-| 底座 HDMI 输出 | 底座 HDMI 出图，Win+P/显示设置可见外接 | ~80% | KMD build38 已实现 `recommend_functional` 推荐 target1，**pending 待验证** |
-| 底座 USB hub | 底座 U盘/键盘枚举 | ~75% | switchbattery 1.0.0.25 已加 Ready 后 HubOn 重发，**pending 待验证** |
+| 底座 HDMI 输出 | 底座 HDMI 出图，Win+P/显示设置可见外接 | ~100% | KMD 39.30 + ARM64 UMD；V3 后外屏正常；T3/T4/T5 压力测试与自动切换待做 |
+| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；`HubResend=1` 未触发（无 HPD 沿）；HubOn 方案不成立，需硬件/复用排查 |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100%；温度回退 40°C 保护 |
 | 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 已发布到 GitHub；随验证更新 |
@@ -44,24 +44,25 @@
 
 | 组件 | 版本/构建 | SHA-256 前缀 | 大小 | 状态 |
 |---|---|---|---|---|
-| KMD `tegragpurender` | build37 / v232 | `E70078AB` | 424,352 B | **已验证稳定**（当前基线） |
-| KMD `tegragpurender` | build38 | `BF6CC706` | 424,864 B | **pending，未验证**（含 `recommend_functional` dock 推荐） |
-| `switchbattery` | 1.0.0.23 | `4ACAEA78` | 52,128 B | 最近确认运行 |
-| `switchbattery` | 1.0.0.25 | `BEF94C40` | 54,688 B | **pending，未验证**（HubOn 重发 + Sink 限流 + DbgStage） |
-| `swbatt` | v5 | `EDD739D9` | 40,864 B | 运行（I2C1-off，DP rail 预置） |
+| KMD `tegragpurender` | 39.30 / v232（trace） | `AA6ABA7D` | 468,384 B | **当前运行**；含只读像素/DC B 寄存器诊断 trace；外屏工作 |
+| KMD `tegragpurender` | 39.30 / v232（pre-trace） | `13EDD4DC` | 467,360 B | 39.30 原始版本；备份 `.b3930` |
+| KMD `tegragpurender` | 39.29 / v232 | `CC1D55FF` | 464,288 B | 备份 `.b3929` |
+| UMD `TegraGpuD3DVk.dll` | ARM64 build | `56143129` | 2,245,024 B | **当前运行**；新 ARM64 UMD，外屏成功 |
+| UMD `TegraGpuD3DVk.dll` | ARM64 旧版 | `40F9AFDA` | 1,782,688 B | 备份 `.arm64-40F9`；外屏 MPO 被拒（`0x887B0002`） |
+| UMD `TegraGpuD3DVk.dll` | ARM64EC | `176E06F2` | 2,364,320 B | 备份 `.arm64ec`；**不能用于 ARM64 DWM**（`0x8898008D`） |
+| `switchbattery` | 1.0.0.30 | `80756ABB` | 62,880 B | 运行；`HubResend=1`（HPD 上升沿未出现，未重发） |
+| `swbatt` | v6 | — | — | 运行（I2C1-off，DP rail 预置） |
 | UEFI | v4（windows-switch + `usb-win11only`） | — | — | 运行；`\tegra210b01_xusb_firmware` 在 FAT 根 |
 
 当前 `ImagePath`：`\SystemRoot\System32\drivers\tegragpurender_v232.sys`。
 
-**Pending 说明**（2026-12-17 23:40 左右暂存）：
+**当前部署说明（2026-12-19 05:40）**：
 
-- `switchbattery.sys.new9` → `switchbattery.sys`（1.0.0.25，目标备份 `.old7`）；
-- `tegragpurender_v232.sys.new10` → `tegragpurender_v232.sys`（build38，目标备份 `.old9`）；
-- 两组的 pending 目标均已确认不存在；
-- 待用户执行：**插回底座、接底座 AC/HDMI/U盘、整机重启**；
-- 重启后需检查：KMD 是否真正加载 build38（若仍为 build37，执行 `pnputil /restart-device ACPI\SWOA0F01\0` 重载 GPU 后再看）。
-
-**注意**：KMD 是早期加载，`PendingFileRenameOperations` 通常只换磁盘文件，当前启动仍可能加载旧 KMD；switchbattery 1.0.0.25 则会随本次启动加载。若 KMD 仍是旧的，`DockRecFvp*` 不会出现。
+- KMD：v232 当前为 `AA6ABA7D…`（39.30 + 像素/寄存器 trace）；原 `13EDD4DC…` 备份 `.b3930`，39.29 `CC1D55FF…` 备份 `.b3929`。
+- UMD：`TegraGpuD3DVk.dll` 当前为 ARM64 `56143129…`；旧 ARM64 `40F9AFDA…` 备份 `.arm64-40F9`；ARM64EC `176E06F2…` 备份 `.arm64ec`。
+- 外屏：V3（source0→target1）后外屏正常；当前 `DockSelected=1`。
+- 底座 USB hub：`HubResend=1` 已写入，但无 HPD 上升沿，`DockResendCount` 仍空；鼠标不枚举。
+- 旧 build37/build38 pending 说明已过时，保留在历史提交/笔记中。
 
 ## 2. 已验证/已知事实
 

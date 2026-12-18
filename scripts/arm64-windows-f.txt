@@ -1,0 +1,23 @@
+[binaries]
+c = ['F:/switch-woa/tools/llvm-full/LLVM/bin/clang-cl.exe', '--target=aarch64-pc-windows-msvc']
+cpp = ['F:/switch-woa/tools/llvm-full/LLVM/bin/clang-cl.exe', '--target=aarch64-pc-windows-msvc']
+ar = 'F:/switch-woa/tools/llvm-full/LLVM/bin/llvm-lib.exe'
+linker = 'F:/switch-woa/tools/llvm-full/LLVM/bin/lld-link.exe'
+windres = 'F:/switch-woa/tools/llvm-full/LLVM/bin/llvm-rc.exe'
+rust = 'rustc.exe'
+
+[host_machine]
+system = 'windows'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[properties]
+needs_exe_wrapper = true
+
+[built-in options]
+c_args = ['-IF:/switch-woa/build/tgd3d/headers', '/U_M_AMD64', '/U_M_X64', '/D_M_ARM64']
+cpp_args = ['-IF:/switch-woa/build/tgd3d/headers', '/U_M_AMD64', '/U_M_X64', '/D_M_ARM64']
+c_link_args = ['/MACHINE:arm64']
+cpp_link_args = ['/MACHINE:arm64']
+b_vscrt = 'mt'

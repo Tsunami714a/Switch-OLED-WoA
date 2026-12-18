@@ -88,13 +88,31 @@ enum tg_dp_link_result tg_dp_link_begin(struct tg_dp_link *d,struct tg_dpaux *au
     d->deadline=io->now_us(io->context)+10000000; /* source LT_TIMEOUT_MS */
     if(caps[0]>=0x11) {
         r=read_aux(d,0x600,&d->sink_power,1);if(r!=TG_DP_OK)return r;
-        if(!(d->sink_power&3))return failed(d,TG_DP_BAD_PEER);
+        /* DP_SET_POWER bits2:0: 1=D0, 2=D3, 5=D3(AUX on), 0=reserved.
+         * 39.29 treated a reserved 0 as BAD_PEER and wrote back a reserved
+         * value on retire. Normalize it to D0 instead. */
+        if((d->sink_power&7u)==0)d->sink_power=(uint8_t)((d->sink_power&~7u)|1u);
         d->power_saved=true;
     }
     d->owned=true; /* writes below may partially complete */
     if(d->power_saved) {
-        uint8_t on=(uint8_t)((d->sink_power&~3u)|1u);r=write_aux(d,0x600,&on,1);if(r!=TG_DP_OK)return r;
-        d->io.delay_us(d->io.context,1000);
+        if((d->sink_power&7u)!=1u) {
+            uint8_t on=(uint8_t)((d->sink_power&~7u)|1u);
+            r=write_aux(d,0x600,&on,1);if(r!=TG_DP_OK)return r;
+            /* Record D0 immediately; a slow/NAKed confirmation poll must not
+             * leave the old D3 value to be written back by stop/retire. */
+            d->sink_power=on;
+            /* Poll for D0 up to ~100 ms. Use tg_dpaux_read (not read_aux) so
+             * one transient NAK does not poison the whole link attempt. */
+            for(unsigned i=0;i<20;++i) {
+                uint8_t v=0;
+                d->io.delay_us(d->io.context,5000);
+                if(tg_dpaux_read(d->aux,0x600,&v,1)==TG_AUX_OK&&(v&7u)==1u) {
+                    d->sink_power=v;
+                    break;
+                }
+            }
+        }
     }
     return configure(d);
 }

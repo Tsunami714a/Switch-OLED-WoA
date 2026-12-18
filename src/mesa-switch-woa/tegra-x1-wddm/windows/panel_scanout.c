@@ -279,23 +279,57 @@ static struct tg_gpu_panel_storage binding_storage(const TG_GPU_PRIMARY_ALLOCATI
         allocation->Rotation, allocation->ModeRotation, plane_rotation, origin};
 }
 
+/* 39.30 P0: when the external target is active, record where MPO3/Primary
+ * flips are rejected (or that they succeeded) so the next trace can separate
+ * "OS never called flip" from "flip called and rejected". */
+static NTSTATUS ext_mpo_out(TG_GPU_ADAPTER *a, LONG stage, NTSTATUS s)
+{
+    if(a&&a->Dock.Selected) {
+        a->Dock.ExtMpoStage=stage;
+        a->Dock.ExtMpoStatus=(LONG)s;
+        if(s!=STATUS_SUCCESS) {
+            if(!a->Dock.ExtMpoFirstStage) {
+                a->Dock.ExtMpoFirstStage=stage;
+                a->Dock.ExtMpoFirstStatus=(LONG)s;
+            }
+            (VOID)InterlockedIncrement(&a->Dock.ExtMpoRejects);
+        }
+    }
+    return s;
+}
+static NTSTATUS ext_prim_out(TG_GPU_ADAPTER *a, LONG stage, NTSTATUS s)
+{
+    if(a&&a->Dock.Selected) {
+        a->Dock.ExtPrimStage=stage;
+        a->Dock.ExtPrimStatus=(LONG)s;
+    }
+    return s;
+}
+
 static NTSTATUS APIENTRY set_primary(HANDLE context, const DXGKARG_SETVIDPNSOURCEADDRESS *args)
 {
     TG_GPU_ADAPTER *adapter = context;
+    if (!adapter) return STATUS_INVALID_PARAMETER;
     TgGpuRecordValue("PrimCalls",(long)InterlockedIncrement(&adapter->Dock.PrimCalls));
+    if (adapter->Dock.Selected) {
+        (VOID)InterlockedIncrement(&adapter->Dock.ExtPrimCalls);
+        adapter->Dock.ExtPrimModeChange=args?(args->Flags.ModeChange!=0):0;
+        adapter->Dock.ExtPrimHasAlloc=(args&&args->hAllocation)?1:0;
+    }
     TgGpuRecordValue("PrimSource",args?(long)args->VidPnSourceId:-1);
     TgGpuRecordValue("PrimModeChange",args?(long)(args->Flags.ModeChange!=0):-1);
     TgGpuRecordValue("PrimHasAlloc",(args&&args->hAllocation)?1:0);
     TgGpuRecordValue("PrimAddr",args?(long)args->PrimaryAddress.QuadPart:0);
-    if (!adapter || !args || (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)) {
+    if (!args || (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)) {
         TgGpuRecordValue("PrimResult",(long)STATUS_INVALID_PARAMETER);
-        adapter->Dock.PrimResultLast=STATUS_INVALID_PARAMETER;adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
-        return STATUS_INVALID_PARAMETER;
+        adapter->Dock.PrimResultLast=STATUS_INVALID_PARAMETER;
+        if(args)adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
+        return ext_prim_out(adapter,1,STATUS_INVALID_PARAMETER);
     }
     if (args->Flags.FlipImmediate || args->Flags.FlipStereo || args->ContextCount > 1) {
         TgGpuRecordValue("PrimResult",(long)STATUS_NOT_SUPPORTED);
         adapter->Dock.PrimResultLast=STATUS_NOT_SUPPORTED;adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
-        return STATUS_NOT_SUPPORTED;
+        return ext_prim_out(adapter,2,STATUS_NOT_SUPPORTED);
     }
     TG_GPU_PANEL_FLIP scanout = {.Address = T214_GPU_POST_FB_BASE, .Visible = TRUE,
         .Storage={.width=T214_DC_PANEL_WIDTH,.height=T214_DC_PANEL_HEIGHT,
@@ -304,20 +338,22 @@ static NTSTATUS APIENTRY set_primary(HANDLE context, const DXGKARG_SETVIDPNSOURC
     if (args->hAllocation) {
         if (args->PrimarySegment != TG_GPU_SCANOUT_SEGMENT) {
             TgGpuRecordValue("PrimResult",(long)STATUS_NOT_SUPPORTED);
-            return STATUS_NOT_SUPPORTED;
+            adapter->Dock.PrimResultLast=STATUS_NOT_SUPPORTED;
+            adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
+            return ext_prim_out(adapter,3,STATUS_NOT_SUPPORTED);
         }
         TG_GPU_PRIMARY_ALLOCATION_REQUEST allocation;
         NTSTATUS status = TgGpuGetScanoutSurface(&adapter->Engine, args->hAllocation, &allocation);
         if (!NT_SUCCESS(status)) {
             TgGpuRecordValue("PrimResult",(long)status);
             adapter->Dock.PrimResultLast=status;adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
-            return status;
+            return ext_prim_out(adapter,4,status);
         }
         if (!allocation_rotation(allocation.Rotation, &scanout.Rotation) ||
             !storage_matches(adapter, &allocation, scanout.Rotation)) {
             TgGpuRecordValue("PrimResult",(long)STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE);
             adapter->Dock.PrimResultLast=STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
-            return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+            return ext_prim_out(adapter,5,STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE);
         }
         scanout.Storage = binding_storage(&allocation, TG_GPU_PANEL_BINDING_LEGACY, 0);
         scanout.Format = (D3DDDIFORMAT)allocation.Format;
@@ -326,19 +362,19 @@ static NTSTATUS APIENTRY set_primary(HANDLE context, const DXGKARG_SETVIDPNSOURC
         if (!NT_SUCCESS(status)) {
             TgGpuRecordValue("PrimResult",(long)status);
             adapter->Dock.PrimResultLast=status;adapter->Dock.PrimAddrLast=(long)args->PrimaryAddress.QuadPart;
-            return status;
+            return ext_prim_out(adapter,6,status);
         }
         scanout.Visible=TRUE;
     } else if (!args->Flags.ModeChange) {
         TgGpuRecordValue("PrimResult",(long)STATUS_INVALID_PARAMETER);
         adapter->Dock.PrimResultLast=STATUS_INVALID_PARAMETER;
-        return STATUS_INVALID_PARAMETER;
+        return ext_prim_out(adapter,7,STATUS_INVALID_PARAMETER);
     }
     InterlockedExchange(&adapter->Dock.FlipOrigin,1);
     NTSTATUS pr=flip(adapter, scanout, args->Flags.ModeChange != 0, args->Flags.SharedPrimaryTransition != 0);
     TgGpuRecordValue("PrimResult",(long)pr);
     adapter->Dock.PrimResultLast=pr;adapter->Dock.PrimAddrLast=(long)scanout.Address;
-    return pr;
+    return ext_prim_out(adapter,8,pr);
 }
 
 static bool full_surface(const RECT *rect, UINT width, UINT height)
@@ -376,6 +412,9 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
     DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *args)
 {
     TG_GPU_ADAPTER *adapter = context;
+    if (!adapter) return STATUS_INVALID_PARAMETER;
+    if(adapter->Dock.Selected)
+        (VOID)InterlockedIncrement(&adapter->Dock.ExtMpoCalls);
     TgGpuRecordValue("MpoCalls",(long)InterlockedIncrement(&adapter->Dock.MpoCalls));
     if(adapter->Dock.Selected||(args&&args->VidPnSourceId==1))
         (VOID)InterlockedIncrement(&adapter->Dock.MpoExternalCalls);
@@ -384,36 +423,28 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
     TgGpuRecordValue("MpoSource",args?(long)args->VidPnSourceId:-1);
     TgGpuRecordValue("MpoPlaneCount",args?(long)args->PlaneCount:-1);
     adapter->Dock.MpoPlaneLast=args?(long)args->PlaneCount:-1;
-    if (!adapter || !args || (args->VidPnSourceId != 0 && args->VidPnSourceId != 1) || args->PlaneCount > 1 ||
+    if (!args || (args->VidPnSourceId != 0 && args->VidPnSourceId != 1) || args->PlaneCount > 1 ||
         (args->PlaneCount && (!args->ppPlanes || !args->ppPlanes[0]))) {
         TgGpuRecordValue("MpoResult",(long)STATUS_INVALID_PARAMETER);
         adapter->Dock.MpoResultLast=STATUS_INVALID_PARAMETER;
-        return STATUS_INVALID_PARAMETER;
+        return ext_mpo_out(adapter,1,STATUS_INVALID_PARAMETER);
     }
     args->OutputFlags.Value = 0;
     if (args->InputFlags.FlipStereo || args->pPostComposition || args->pHDRMetaData) {
         TgGpuRecordValue("MpoResult",(long)STATUS_NOT_SUPPORTED);
         adapter->Dock.MpoResultLast=STATUS_NOT_SUPPORTED;
-        return STATUS_NOT_SUPPORTED;
+        return ext_mpo_out(adapter,2,STATUS_NOT_SUPPORTED);
     }
     if (!args->PlaneCount) {
         TgGpuRecordValue("MpoEnabled",0);
         TgGpuRecordValue("MpoAddr",0);
         adapter->Dock.MpoEnabledLast=0;adapter->Dock.MpoAddrLast=0;
-        /* 39.21: PlaneCount=0 (no new plane) must not leave DWM thinking a
-         * present was consumed while no frame is queued. Re-apply the current
-         * displayed frame when external is active. */
-        if(adapter->Dock.Selected&&adapter->Dock.Published&&adapter->Dock.Displayed.Address) {
-            TG_DOCK_FLIP d={.Address=adapter->Dock.Displayed.Address,.Pitch=adapter->Dock.Displayed.Pitch,
-                .Visible=adapter->Dock.Displayed.Visible};
-            NTSTATUS rs=TgGpuDockFlip(adapter,&d,FALSE);
-            TgGpuRecordValue("MpoResult",(long)rs);
-            adapter->Dock.MpoResultLast=rs;
-            return rs;
-        }
+        /* 39.30 F6: do not synthesize a KMD flip here. A PlaneCount=0 MPO3
+         * submit only disables the plane; re-flipping Displayed occupied
+         * Pending and could make the next real OS flip return BUSY. */
         TgGpuRecordValue("MpoResult",(long)STATUS_SUCCESS);
         adapter->Dock.MpoResultLast=STATUS_SUCCESS;
-        return STATUS_SUCCESS;
+        return ext_mpo_out(adapter,0,STATUS_SUCCESS);
     }
 
     DXGK_MULTIPLANE_OVERLAY_PLANE3 *plane = args->ppPlanes[0];
@@ -421,7 +452,7 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
     if (plane->LayerIndex != 0 || plane->InputFlags.FlipImmediateNoTearing) {
         TgGpuRecordValue("MpoResult",(long)STATUS_INVALID_PARAMETER);
         adapter->Dock.MpoResultLast=STATUS_INVALID_PARAMETER;
-        return STATUS_INVALID_PARAMETER;
+        return ext_mpo_out(adapter,4,STATUS_INVALID_PARAMETER);
     }
     TG_GPU_PANEL_FLIP scanout = {
         .PresentId = plane->PresentId,
@@ -436,28 +467,32 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
         args->OutputFlags.PrePresentNeeded=1;
         TgGpuRecordValue("MpoResult",(long)STATUS_RETRY);
         adapter->Dock.MpoResultLast=STATUS_RETRY;
-        return STATUS_RETRY;
+        return ext_mpo_out(adapter,5,STATUS_RETRY);
     }
     if (scanout.Visible) {
         if (plane->ContextCount != 1 ||
             !plane->ppContextData || !plane->ppContextData[0]) {
             TgGpuRecordValue("MpoResult",(long)STATUS_INVALID_PARAMETER);
             adapter->Dock.MpoResultLast=STATUS_INVALID_PARAMETER;
-            return STATUS_INVALID_PARAMETER;
+            return ext_mpo_out(adapter,6,STATUS_INVALID_PARAMETER);
         }
         const DXGK_PRIMARYCONTEXTDATA *primary = plane->ppContextData[0];
         if (!primary->hAllocation || primary->SegmentId != TG_GPU_SCANOUT_SEGMENT) {
             TgGpuRecordValue("MpoResult",(long)STATUS_NOT_SUPPORTED);
             adapter->Dock.MpoResultLast=STATUS_NOT_SUPPORTED;
-            return STATUS_NOT_SUPPORTED;
+            return ext_mpo_out(adapter,7,STATUS_NOT_SUPPORTED);
         }
         TG_GPU_PRIMARY_ALLOCATION_REQUEST allocation;
         NTSTATUS status = TgGpuGetScanoutSurface(&adapter->Engine, primary->hAllocation, &allocation);
         if (!NT_SUCCESS(status)) {
             TgGpuRecordValue("MpoResult",(long)status);
             adapter->Dock.MpoResultLast=status;
-            return status;
+            return ext_mpo_out(adapter,8,status);
         }
+        adapter->Dock.ExtMpoW=(LONG)allocation.Width;
+        adapter->Dock.ExtMpoH=(LONG)allocation.Height;
+        adapter->Dock.ExtMpoPitch=(LONG)allocation.Pitch;
+        adapter->Dock.ExtMpoRot=(LONG)allocation.Rotation;
         if (!native_plane(adapter, &plane->PlaneAttributes, &allocation, &scanout.Rotation)) {
             /* 39.21: DWM may use MPO on external source1 (check_mpo used to
              * refuse source1). If the strict native-plane attributes do not
@@ -471,7 +506,7 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
                 lr!=TG_T214_DC_IDENTITY) {
                 TgGpuRecordValue("MpoResult",(long)STATUS_INVALID_PARAMETER);
                 adapter->Dock.MpoResultLast=STATUS_INVALID_PARAMETER;
-                return STATUS_INVALID_PARAMETER;
+                return ext_mpo_out(adapter,9,STATUS_INVALID_PARAMETER);
             }
             TgGpuRecordValue("MpoFallback",1);
             adapter->Dock.MpoFallbackLast=1;
@@ -488,7 +523,7 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
         if (!NT_SUCCESS(status)) {
             TgGpuRecordValue("MpoResult",(long)status);
             adapter->Dock.MpoResultLast=status;
-            return status;
+            return ext_mpo_out(adapter,10,status);
         }
         TgGpuRecordValue("MpoAddr",(long)scanout.Address);
         adapter->Dock.MpoAddrLast=(long)scanout.Address;
@@ -499,7 +534,7 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
     if(status==STATUS_DEVICE_BUSY)status=STATUS_RETRY;
     TgGpuRecordValue("MpoResult",(long)status);
     adapter->Dock.MpoResultLast=status;
-    return status;
+    return ext_mpo_out(adapter,11,status);
 }
 
 static NTSTATUS APIENTRY get_mpo_caps(HANDLE context, DXGKARG_GETMULTIPLANEOVERLAYCAPS *args)

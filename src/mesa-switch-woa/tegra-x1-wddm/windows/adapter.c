@@ -1,4 +1,4 @@
-﻿/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT
  * WDDM lifecycle follows Microsoft's render/compute-only samples and WDK.
  * Retain the POST display/power policy. Resource-only StartDevice performs no
  * GPU MMIO; the explicit hardware hookup delegates GPU ownership to hardware.c.
@@ -112,7 +112,7 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
 {
     TG_GPU_ADAPTER *a=context;NTSTATUS status,cleanup;
     PAGED_CODE();
-    TgGpuRecordValue("KmdCanaryDdiStart",3929);
+    TgGpuRecordValue("KmdCanaryDdiStart",3930);
     ULONG bytes=TgGpuDxgkInterfaceBytes(dxgk);
     if(!a || !start || !sources || !children || !bytes ||
        !dxgk->DxgkCbGetDeviceInformation || !dxgk->DxgkCbMapMemory || !dxgk->DxgkCbUnmapMemory ||
@@ -125,7 +125,7 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
      * start_device wrapper and by any caller that invokes the registered base
      * StartDevice directly. */
     TgGpuResetTripwires();
-    TgGpuRecordValue("KmdCanaryDdiAfterReset",3929);
+    TgGpuRecordValue("KmdCanaryDdiAfterReset",3930);
     TgGpuDockTraceReset(a);
     *sources=*children=0; /* Render only; retain the existing POST display. */
     a->State=TgGpuAdapterStarting;
