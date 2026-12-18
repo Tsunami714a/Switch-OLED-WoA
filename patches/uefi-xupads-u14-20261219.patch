@@ -1,7 +1,9 @@
 diff --git a/Drivers/SdMmcDxe/SdMmc.c b/Drivers/SdMmcDxe/SdMmc.c
 --- a/Drivers/SdMmcDxe/SdMmc.c
 +++ b/Drivers/SdMmcDxe/SdMmc.c
-@@ -1773,4 +1773,6 @@ STATIC BOOLEAN
+@@ -1771,14 +1771,17 @@
+     Hs = ((Cal & 0x3F) + 6U) & 0x3F;
+     WpRm(XU_PAD, 0x004, 3U | (3U << 18), 1U | BIT18);
      WpRm(XU_PAD, 0x008, 3U, 3U);                    // port 0: OTG
 -    WpRm(XU_PAD, 0x088, 0x3FU | BIT26 | BIT29, Hs);
 -    WpRm(XU_PAD, 0x08C, BIT2 | (0xFU << 3) | (0x1FU << 26), ((Cal >> 7) & 0xF) << 3 | ((Ext & 0x1F) << 26));
@@ -10,7 +12,8 @@ diff --git a/Drivers/SdMmcDxe/SdMmc.c b/Drivers/SdMmcDxe/SdMmc.c
 +    /* U14: explicitly clear PD_DISC_OVRD/PD_CHRP_OVRD (bits1:0) to the Linux host value 0. */
 +    WpRm(XU_PAD, 0x08C, BIT2 | 3U | (0xFU << 3) | (0x1FU << 26), ((Cal >> 7) & 0xF) << 3 | ((Ext & 0x1F) << 26));
      WpRm(XU_PAD, 0x084, 7U << 6, BIT7);
-@@ -1779,5 +1781,6 @@ STATIC BOOLEAN
+     WpRm(XU_PAD, 0x080, BIT0, 0);
+     WpRm(XU_CAR, 0x6CC, 0xE00000FFU, 6);
      WpWr(XU_CAR, 0x29C, BIT18);
      WpRm(XU_PAD, 0x288, (0x7FU << 12) | (0x7FU << 19), (0x1EU << 12) | (0xAU << 19));
 -    WpRm(XU_PAD, 0x284, BIT11 | 0x3FU, (7U << 3) | ((Cal >> 29) & 7U));
@@ -18,3 +21,4 @@ diff --git a/Drivers/SdMmcDxe/SdMmc.c b/Drivers/SdMmcDxe/SdMmc.c
 +    WpRm(XU_PAD, 0x284, BIT11 | 0x3FU, (7U << 3) | 2U);
      RamUs(1);
      WpRm(XU_PAD, 0x288, BIT26, 0);
+     RamUs(100);
