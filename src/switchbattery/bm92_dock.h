@@ -31,7 +31,7 @@ typedef struct {
     int32_t error;
     uint16_t dp_status;
     uint8_t owned, dp_owned, nintendo, nd_entered, configured, hub_ready;
-    uint8_t drd, stopping, side, old_hub;
+    uint8_t drd, stopping, side, old_hub, adopt_inherited;
     uint8_t resending, resend_failed, stop_retry;
 } SWDOCK_STATE;
 
@@ -134,12 +134,25 @@ static inline int32_t SwDockBegin(SWDOCK_STATE *d,const SWDOCK_IO *io,
     if (!(status&0x80) || (status&0x2003)) return SwDockBusy;
     s=SwDockRead16(io,0x18,&dp);if(s)return s;
     if (dp&0x8000) {
+        if (d->adopt_inherited) {
+            /* 1.0.0.29 S2: adopt the DP Alt state built by UEFI instead of
+             * forcing ExitDp. The Nintendo VDM state is unknown, so stay out
+             * of Nintendo mode and keep HubResend disabled (old_hub=1). */
+            uint32_t e=d->epoch+1;
+            d->epoch=e?e:1;
+            d->owned=1;d->dp_owned=1;d->configured=1;d->phase=SwDockReady;
+            d->max_lanes=lanes;d->lanes=lanes;d->dp_status=dp;d->nintendo=0;
+            d->old_hub=1;d->hub_ready=0;d->resending=0;d->resend_failed=0;
+            return 0;
+        }
         /* Inherited DP belongs to another epoch: force ExitDp, then stop/re-init
          * on the next tick instead of returning Busy forever. */
         d->stopping=1; d->dp_owned=1;
         return SwDockCommand(d,io,0x3b3b,SwDockExitDp,now);
     }
-    uint32_t epoch=d->epoch+1;memset(d,0,sizeof(*d));d->epoch=epoch?epoch:1;
+    uint32_t epoch=d->epoch+1;
+    { uint8_t adopt=d->adopt_inherited; memset(d,0,sizeof(*d)); d->adopt_inherited=adopt; }
+    d->epoch=epoch?epoch:1;
     d->max_lanes=lanes;d->side=(status>>11)&1;
     if (status&0x1000) {
         if (((status>>8)&3)!=2) return SwDockUnsupported;
@@ -154,8 +167,8 @@ static inline int32_t SwDockBegin(SWDOCK_STATE *d,const SWDOCK_IO *io,
 }
 static inline void SwDockStopped(SWDOCK_STATE *d)
 {
-    uint32_t epoch=d->epoch+1;int32_t error=d->error;
-    memset(d,0,sizeof(*d));d->epoch=epoch?epoch:1;d->error=error;
+    uint32_t epoch=d->epoch+1;int32_t error=d->error;uint8_t adopt=d->adopt_inherited;
+    memset(d,0,sizeof(*d));d->epoch=epoch?epoch:1;d->error=error;d->adopt_inherited=adopt;
 }
 static inline int32_t SwDockAfterExit(SWDOCK_STATE *d,const SWDOCK_IO *io,uint16_t status,uint64_t now)
 {

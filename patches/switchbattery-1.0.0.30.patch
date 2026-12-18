@@ -1,0 +1,106 @@
+--- a/src/switchbattery/switchbattery.c
++++ b/src/switchbattery/switchbattery.c
+@@ -167,6 +167,9 @@
+ #define VDO_DP_PIN_D            (1u << 3)
+ #define DPALT_NOTIFY_POLLS      10              /* re-notify every 5 s while up */
+ #define DPALT_HOST_POLLS        4               /* v8: try DP 2 s after VBUS on */
++/* 1.0.0.30 B8: DpUp is refreshed during a PD backoff only this long after the
++ * last successful PD read (KMD's own freshness rule is 7 s). */
++#define PD_UP_FRESH_MS          10000u
+ 
+ typedef enum _USBC_STATE { UsbcIdle = 0, UsbcHost = 1, UsbcSink = 2 } USBC_STATE;
+ 
+@@ -209,6 +212,7 @@
+     ULONG DockHeartbeat, DockI2cErrors;
+     ULONG PdFailures, PdResets;
+     ULONGLONG PdBackoffUntil;
++    ULONGLONG LastPdOkTick;                     /* 1.0.0.30 B8: ms of last successful PD read */
+     ULONGLONG DockInputRetryAt;
+     /* v13 A/B knobs: PdPoll=0 stops all BM92T I2C; PdReset=0 skips SYS_RESET */
+     BOOLEAN PdPollEnabled, PdResetEnabled, PdResetBlocked;
+@@ -615,13 +619,25 @@
+     return KeQueryInterruptTime() / 10000u >= Dev->PdBackoffUntil;
+ }
+ 
++/* 1.0.0.30 B8: a DpUp refresh is only trustworthy while the PD I2C path
++ * answered recently. During a backoff the state machine is frozen, so a dock
++ * that was unplugged meanwhile would otherwise keep the KMD callback fresh for
++ * the whole backoff (30 s, or forever while I2C is dead). */
++static BOOLEAN SwBatPdUpFresh(PSWBAT_DEVICE Dev, ULONGLONG Now)
++{
++    return Dev->LastPdOkTick != 0 && Now >= Dev->LastPdOkTick &&
++           (Now - Dev->LastPdOkTick) < PD_UP_FRESH_MS;
++}
++
+ static VOID SwBatPdNoteOk(PSWBAT_DEVICE Dev)
+ {
++    ULONGLONG Now = KeQueryInterruptTime() / 10000u;
+     Dev->PdFailures = 0;
+     Dev->PdBackoffUntil = 0;
+     Dev->PdResetBlocked = FALSE;
++    Dev->LastPdOkTick = Now;
+     SwBatTrace(L"PdI2cError", 0);
+-    SwBatTrace(L"LastPdOkTickLo", (ULONG)(KeQueryInterruptTime() / 10000u));
++    SwBatTrace(L"LastPdOkTickLo", (ULONG)Now);
+ }
+ 
+ static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
+@@ -1019,10 +1035,16 @@
+     }
+     if (!SwBatPdUsable(Dev)) {
+         SwBatTrace(L"DockPdBackoff", 1);
+-        /* Keep the KMD's DpAltUp callback fresh while PD I2C is backed off;
+-         * KMD's F13 gate treats a DpAltUp older than 7 s as not configured. */
+-        if (Dev->Dock.configured) {
++        /* 1.0.0.30 B8: refresh the KMD's DpAltUp callback while PD I2C is
++         * backed off, but only while the last successful PD read is fresh.
++         * After 10 s without a successful read, stop claiming DP Alt; the KMD
++         * can still see the dock through AUX HPD/EDID and its 7 s freshness
++         * rule for DpUp expires instead of being renewed forever. */
++        if (Dev->Dock.configured && SwBatPdUpFresh(Dev, Now)) {
+             SwBatDpSetUp(Dev, TRUE, Dev->Dock.dp_status);
++        } else if (Dev->DpUp) {
++            SwBatTrace(L"DpUpStale", 1);
++            SwBatDpSetUp(Dev, FALSE, 0);
+         }
+         return;
+     }
+@@ -1221,7 +1243,11 @@
+     }
+     if (!SwBatPdUsable(Dev)) {
+         SwBatTrace(L"UsbcPdBackoff", 1);
+-        if (Dev->DpUp) {
++        /* 1.0.0.30 B8: same 10 s freshness rule as SwBatDockPoll. */
++        if (Dev->DpUp && !SwBatPdUpFresh(Dev, Now)) {
++            SwBatTrace(L"DpUpStale", 1);
++            SwBatDpSetUp(Dev, FALSE, 0);
++        } else if (Dev->DpUp) {
+             SwBatDpSetUp(Dev, TRUE, Dev->DpStatus);
+         }
+         return;
+@@ -1406,6 +1432,7 @@
+     Dev->PdFailures = 0;
+     Dev->PdBackoffUntil = 0;
+     Dev->PdResetBlocked = FALSE;
++    Dev->LastPdOkTick = 0;
+     Dev->PdPollEnabled = SwBatRegGet(L"PdPoll", 1) != 0;
+     /* 1.0.0.29 S4: a timed-out SYS_RESET write may still have reset BM92T;
+      * default off, enable only for a deliberate recovery test. */
+@@ -1424,6 +1451,8 @@
+     SwBatTrace(L"PdResetEnabled", Dev->PdResetEnabled ? 1u : 0u);
+     SwBatTrace(L"DpAllowed", Dev->DpAllowed ? 1u : 0u);
+     SwBatTrace(L"AdoptInheritedDp", Dev->AdoptInheritedDp ? 1u : 0u);
++    SwBatTrace(L"PdUpFreshMs", PD_UP_FRESH_MS);
++    SwBatTrace(L"DpUpStale", 0);
+     if (!Dev->PdPollEnabled) {
+         /* A/B isolation: no BM92T/PD/DP I2C at all; keep the charger safe
+          * (charge mode, no VBUS out) and let the battery timer read BQ/gauge. */
+@@ -1959,7 +1988,7 @@
+         RtlCopyMemory(&SwBatParamsPath[RegistryPath->Length / sizeof(WCHAR)], L"\\Parameters", sizeof(L"\\Parameters"));
+         (VOID)RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, SwBatParamsPath);
+     }
+-    SwBatTrace(L"DriverVersion", 28);
++    SwBatTrace(L"DriverVersion", 30);
+ 
+     WDF_DRIVER_CONFIG_INIT(&Config, SwBatEvtDeviceAdd);
+     return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &Config, WDF_NO_HANDLE);

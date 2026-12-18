@@ -27,32 +27,8 @@ static const D3DKMDT_WIRE_FORMAT_AND_PREFERENCE panel_wire_format = {
     .Rgb = D3DKMDT_BITS_PER_COMPONENT_08,
 };
 
-static NTSTATUS acquire_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn, PANEL_PATH *path)
-{
-    if (!vidpn)
-        return STATUS_SUCCESS;
-    const DXGKRNL_INTERFACE *dxgk = &adapter->Engine.Dxgk;
-    if (!dxgk->DxgkCbQueryVidPnInterface)
-        return STATUS_DEVICE_NOT_READY;
-    NTSTATUS status = dxgk->DxgkCbQueryVidPnInterface(vidpn,
-        DXGK_VIDPN_INTERFACE_VERSION_V1, &path->VidPn);
-    if (!NT_SUCCESS(status))
-        return status;
-    status = path->VidPn->pfnGetTopology(vidpn, &path->Handle, &path->Topology);
-    if (!NT_SUCCESS(status))
-        return status;
-    SIZE_T count = 0;
-    status = path->Topology->pfnGetNumPaths(path->Handle, &count);
-    if (!NT_SUCCESS(status) || count == 0)
-        return status;
-    if (count != 1)
-        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
-    return path->Topology->pfnAcquireFirstPathInfo(path->Handle, &path->Path);
-}
-
-/* Find one path by target in a (possibly multi-path) functional VidPn.
- * Unlike acquire_path(), this does not require the topology to have exactly one
- * path: SetTimingsFromVidPn legitimately carries inactive paths too. */
+/* Find one path by target in a (possibly multi-path) functional VidPn: both
+ * SetTimingsFromVidPn and the F12 multi-path DDIs carry multiple paths. */
 static NTSTATUS acquire_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
     D3DDDI_VIDEO_PRESENT_TARGET_ID target, PANEL_PATH *path, BOOLEAN *found)
 {
@@ -89,11 +65,80 @@ static NTSTATUS acquire_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidp
     return NT_SUCCESS(status) ? STATUS_SUCCESS : status;
 }
 
+/* F12: acquire every path in a topology (up to max) so IsSupported/Enum/
+ * ValidateCommit can reason about multi-path topologies instead of rejecting
+ * count!=1 before seeing the targets. Release with release_all_paths(). */
+static NTSTATUS acquire_all_paths(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
+    PANEL_PATH *paths, ULONG max, ULONG *count)
+{
+    *count = 0;
+    if (!vidpn)
+        return STATUS_SUCCESS;
+    const DXGKRNL_INTERFACE *dxgk = &adapter->Engine.Dxgk;
+    if (!dxgk->DxgkCbQueryVidPnInterface)
+        return STATUS_DEVICE_NOT_READY;
+    const DXGK_VIDPN_INTERFACE *api = NULL;
+    D3DKMDT_HVIDPNTOPOLOGY topo = NULL;
+    const DXGK_VIDPNTOPOLOGY_INTERFACE *topo_api = NULL;
+    NTSTATUS status = dxgk->DxgkCbQueryVidPnInterface(vidpn,
+        DXGK_VIDPN_INTERFACE_VERSION_V1, &api);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = api->pfnGetTopology(vidpn, &topo, &topo_api);
+    if (!NT_SUCCESS(status))
+        return status;
+    SIZE_T num = 0;
+    status = topo_api->pfnGetNumPaths(topo, &num);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (num > max)
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    if (!num)
+        return STATUS_SUCCESS;
+    const D3DKMDT_VIDPN_PRESENT_PATH *current = NULL;
+    status = topo_api->pfnAcquireFirstPathInfo(topo, &current);
+    for (ULONG i = 0; NT_SUCCESS(status) && current && i < num; ++i) {
+        paths[i].VidPn = api;
+        paths[i].Topology = topo_api;
+        paths[i].Handle = topo;
+        paths[i].Path = current;
+        *count = i + 1;
+        if (i + 1 < num) {
+            const D3DKMDT_VIDPN_PRESENT_PATH *next = NULL;
+            status = topo_api->pfnAcquireNextPathInfo(topo, current, &next);
+            current = next;
+        } else {
+            current = NULL;
+        }
+    }
+    if (!NT_SUCCESS(status) || *count != num) {
+        for (ULONG i = 0; i < *count; ++i)
+            if (paths[i].Path)
+                (VOID)paths[i].Topology->pfnReleasePathInfo(paths[i].Handle, paths[i].Path);
+        *count = 0;
+        return NT_SUCCESS(status) ? STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY : status;
+    }
+    return STATUS_SUCCESS;
+}
+
+static void release_all_paths(PANEL_PATH *paths, ULONG count)
+{
+    for (ULONG i = 0; i < count; ++i) {
+        if (paths[i].Path && paths[i].Topology)
+            (VOID)paths[i].Topology->pfnReleasePathInfo(paths[i].Handle, paths[i].Path);
+        paths[i].Path = NULL;
+    }
+}
+
 static bool supported_path(const TG_GPU_ADAPTER *adapter, const D3DKMDT_VIDPN_PRESENT_PATH *path)
 {
     const D3DKMDT_VIDPN_PRESENT_PATH_TRANSFORMATION *x = &path->ContentTransformation;
     const BOOLEAN external=TgGpuDockTarget(adapter,path->VidPnTargetId);
-    return path->VidPnSourceId == 0 && (path->VidPnTargetId == adapter->Panel.Boot.TargetId || external) &&
+    /* F12.1/39.5: Windows external-only / second-screen can place the external
+     * target on source1 (source0 remapped to internal). Accept source0 or
+     * source1 for the external target; internal target0 remains source0 only. */
+    return (path->VidPnSourceId == 0 || (external && path->VidPnSourceId == 1)) &&
+        (path->VidPnTargetId == adapter->Panel.Boot.TargetId || external) &&
         (x->Scaling == D3DKMDT_VPPS_IDENTITY || x->Scaling == D3DKMDT_VPPS_UNPINNED ||
          x->Scaling == D3DKMDT_VPPS_NOTSPECIFIED || x->Scaling == D3DKMDT_VPPS_UNINITIALIZED) &&
         ((x->Rotation >= D3DKMDT_VPPR_IDENTITY &&
@@ -157,11 +202,11 @@ static bool is_native_target(const D3DKMDT_VIDEO_SIGNAL_INFO *signal)
 }
 
 static NTSTATUS pinned_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn,
-    BOOLEAN external,enum panel_mode_state *state)
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id, BOOLEAN external,enum panel_mode_state *state)
 {
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *modes;
     D3DKMDT_HVIDPNSOURCEMODESET set;
-    NTSTATUS status = api->pfnAcquireSourceModeSet(vidpn, 0, &set, &modes);
+    NTSTATUS status = api->pfnAcquireSourceModeSet(vidpn, source_id, &set, &modes);
     if (!NT_SUCCESS(status))
         return status;
     const D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
@@ -200,11 +245,11 @@ static NTSTATUS pinned_target(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vi
 }
 
 static NTSTATUS add_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn,
-    D3DDDIFORMAT format,ULONG mask)
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id, D3DDDIFORMAT format, ULONG mask, BOOLEAN native)
 {
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *modes;
     D3DKMDT_HVIDPNSOURCEMODESET set;
-    NTSTATUS status = api->pfnCreateNewSourceModeSet(vidpn, 0, &set, &modes);
+    NTSTATUS status = api->pfnCreateNewSourceModeSet(vidpn, source_id, &set, &modes);
     if (!NT_SUCCESS(status))
         return status;
     /* CDD enumerates A8R8G8B8 for a 32-bit GDI desktop. The firmware may
@@ -212,7 +257,7 @@ static NTSTATUS add_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn
     const D3DDDIFORMAT formats[] = {format, D3DDDIFMT_A8R8G8B8};
     const UINT count = format == D3DDDIFMT_A8R8G8B8 ? 1 : 2;
     for (UINT selection=0;selection<=2&&NT_SUCCESS(status);++selection) {
-      if(mask?!(mask&selection)||!selection:selection!=0)continue;
+      if(selection==0 ? !native : !(mask&selection))continue;
       D3DKMDT_VIDEO_SIGNAL_INFO signal=TgGpuPanelSignal;
       if(selection)TgGpuDockSignal(selection,&signal);
       for (UINT i = 0; i < count; ++i) {
@@ -237,7 +282,7 @@ static NTSTATUS add_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn
       }
     }
     if (NT_SUCCESS(status)) {
-        status = api->pfnAssignSourceModeSet(vidpn, 0, set);
+        status = api->pfnAssignSourceModeSet(vidpn, source_id, set);
         /* Assign consumes the set only on success; release on every failure. */
         if (NT_SUCCESS(status))
             return status;
@@ -361,6 +406,152 @@ static NTSTATUS add_pinned_target(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDP
     return status;
 }
 
+/* F12: validate external path modes. require_pinned is true at CommitVidPn
+ * (inherited=false) and false in IsSupported/Enum. */
+static NTSTATUS validate_external_modes(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
+    const PANEL_PATH *path, BOOLEAN require_pinned, ULONG *mode_id,
+    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation)
+{
+    TgGpuRecordValue("IsSupExt", 1);
+    TgGpuRecordValue("IsSupExtCount",(long)InterlockedIncrement(&adapter->Dock.IsSupExtCount));
+    TgGpuRecordValue("IsSupExtReqPinned", require_pinned ? 1 : 0);
+    if (!supported_path(adapter, path->Path)) {
+        TgGpuRecordValue("IsSupExtPerPath", 0);
+        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    }
+    TgGpuRecordValue("IsSupExtPerPath", 1);
+    const D3DDDI_VIDEO_PRESENT_TARGET_ID target = path->Path->VidPnTargetId;
+    enum panel_mode_state source = PanelModeUnpinned, target_mode = PanelModeUnpinned;
+    NTSTATUS status = pinned_source(path->VidPn, vidpn, path->Path->VidPnSourceId, TRUE, &source);
+    if (!NT_SUCCESS(status))
+        source = PanelModeUnpinned; /* shared source0 may be internal/pinned elsewhere */
+    status = pinned_target(path->VidPn, vidpn, target, TRUE, &target_mode);
+    if (!NT_SUCCESS(status)) {
+        TgGpuRecordValue("IsSupExtStatus", (long)status);
+        return status;
+    }
+    ULONG mask = TgGpuDockModes(adapter);
+    TgGpuRecordValue("IsSupExtSrc", (long)source);
+    TgGpuRecordValue("IsSupExtTgt", (long)target_mode);
+    TgGpuRecordValue("IsSupExtSrcPinned", source != PanelModeUnpinned ? 1 : 0);
+    TgGpuRecordValue("IsSupExtTgtPinned", target_mode != PanelModeUnpinned ? 1 : 0);
+    TgGpuRecordValue("IsSupExtMask", (long)mask);
+
+    /* 39.17: Clone/Extend are rejected by topology before this. External-only
+     * must use a real external source layout: Unpinned, or a pinned dock mode
+     * consistent with the target. Native/Unsupported source modes (e.g. the
+     * portrait internal 720x1280) are rejected; DC B cannot output 720x1280. */
+    if (target_mode == PanelModeUnsupported || !mask ||
+        (target_mode != PanelModeUnpinned && !(mask & dock_mode(target_mode)))) {
+        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    }
+    if (require_pinned && target_mode == PanelModeUnpinned) {
+        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    }
+    if (source == PanelModeNative || source == PanelModeUnsupported) {
+        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    }
+    if (source != PanelModeUnpinned) {
+        if (!(mask & dock_mode(source)) ||
+            (target_mode != PanelModeUnpinned && source != target_mode)) {
+            TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+            return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+        }
+    }
+    if (mode_id)
+        *mode_id = target_mode == PanelModeUnpinned ? 0 : dock_mode(target_mode);
+    if (rotation)
+        *rotation = path_rotation(path->Path);
+    InterlockedExchange(&adapter->Dock.IsSupExtResult1,1);
+    TgGpuRecordValue("IsSupExtResult1",1);
+    TgGpuRecordValue("IsSupExtStatus", 0);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS validate_internal_modes(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
+    const PANEL_PATH *path, BOOLEAN require_pinned)
+{
+    if (!supported_path(adapter, path->Path))
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    enum panel_mode_state source, target;
+    NTSTATUS status = pinned_source(path->VidPn, vidpn, path->Path->VidPnSourceId, FALSE, &source);
+    if (NT_SUCCESS(status))
+        status = pinned_target(path->VidPn, vidpn, path->Path->VidPnTargetId, FALSE, &target);
+    if (!NT_SUCCESS(status))
+        return status;
+    if (source == PanelModeUnsupported || target == PanelModeUnsupported)
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    if (source != PanelModeUnpinned && target != PanelModeUnpinned && source != target)
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    if (require_pinned && (source == PanelModeUnpinned || target == PanelModeUnpinned))
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS update_path_support(const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args,
+    const PANEL_PATH *path, BOOLEAN external,
+    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation)
+{
+    D3DKMDT_VIDPN_PRESENT_PATH update = *path->Path;
+    /* 39.6: report transform support unconditionally. Previously, when the
+     * current rotation was fixed (identity/90/180/270) the RotationSupport
+     * block was skipped, so Windows saw only the current rotation and greyed
+     * out Settings resolution/rotation. Internal target now always advertises
+     * identity+90+180+270 (+Offset0); external remains identity only. This
+     * applies to every EnumPivot type, including SCALING/ROTATION pivots. */
+    update.ContentTransformation.ScalingSupport =
+        (D3DKMDT_VIDPN_PRESENT_PATH_SCALING_SUPPORT){.Identity = 1};
+    update.ContentTransformation.RotationSupport = external
+        ? (D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT){.Identity = 1, .Offset0 = 1}
+        : (D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT){.Identity = 1, .Rotate90 = 1,
+            .Rotate180 = 1, .Rotate270 = 1, .Offset0 = 1};
+    const ULONG rot_bits = (external ? 0x1u : 0xFu);
+    TgGpuRecordValue("RotSupport", (long)rot_bits);
+    TgGpuRecordValue("PathRot", (long)rotation);
+    TgGpuRecordValue("EnumPivot", (long)args->EnumPivotType);
+    TgGpuRecordValue("EnumPivotTarget",
+        (args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET ||
+         args->EnumPivotType == D3DKMDT_EPT_SCALING ||
+         args->EnumPivotType == D3DKMDT_EPT_ROTATION)
+        ? (long)args->EnumPivot.VidPnTargetId : -1);
+    return path->Topology->pfnUpdatePathSupportInfo(path->Handle, &update);
+}
+
+/* 39.17 topology classification (see OSENUM audit):
+ *   Internal = s0->t0 only; External = external-only (s1->t1 or valid s0->t1);
+ *   Extend = s0->t0 + s1->t1; Clone = s0->t0 + s0->t1.
+ * Clone is NOT external-only: with one source it is a clone and the external
+ * DC cannot scan the portrait internal source. Extend is rejected too because
+ * the hardware has only one active output (SetTimings forbids >1 active). */
+enum panel_topology { PT_Internal=0, PT_External=1, PT_Extend=2, PT_Clone=3, PT_Invalid=4 };
+static enum panel_topology classify_topology(TG_GPU_ADAPTER *adapter,
+    const PANEL_PATH *paths, ULONG count)
+{
+    BOOLEAN internal_seen=FALSE, external_seen=FALSE;
+    ULONG internal_src=0, external_src=0;
+    if(count>2)return PT_Invalid;
+    if(count==0)return PT_Internal;
+    for(ULONG i=0;i<count;++i) {
+        const D3DKMDT_VIDPN_PRESENT_PATH *p=paths[i].Path;
+        if(TgGpuDockTarget(adapter,p->VidPnTargetId)) {
+            if(external_seen)return PT_Invalid;
+            external_seen=TRUE; external_src=p->VidPnSourceId;
+        } else if(p->VidPnTargetId==adapter->Panel.Boot.TargetId) {
+            if(internal_seen)return PT_Invalid;
+            internal_seen=TRUE; internal_src=p->VidPnSourceId;
+        } else return PT_Invalid;
+    }
+    if(external_seen&&!internal_seen)return PT_External;
+    if(internal_seen&&!external_seen)return internal_src==0?PT_Internal:PT_Invalid;
+    if(internal_src==0&&external_src==0)return PT_Clone;
+    if(internal_src==0&&external_src==1)return PT_Extend;
+    return PT_Invalid;
+}
+
 static NTSTATUS APIENTRY is_supported(HANDLE context, DXGKARG_ISSUPPORTEDVIDPN *args)
 {
     TG_GPU_ADAPTER *adapter = context;
@@ -369,45 +560,129 @@ static NTSTATUS APIENTRY is_supported(HANDLE context, DXGKARG_ISSUPPORTEDVIDPN *
         return STATUS_INVALID_PARAMETER;
     TgGpuRecordValue("IsSupVidPn", 1);
     args->IsVidPnSupported = FALSE;
+    TgGpuRecordValue("IsSupVidPnResult", 0);
+    TgGpuRecordValue("IsSupResult", 0);
     if (!adapter->Panel.Dc.owned)
         return STATUS_DEVICE_NOT_READY;
-    PANEL_PATH path = {0};
-    NTSTATUS status = acquire_path(adapter, args->hDesiredVidPn, &path);
-    if (status == STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY)
+    TgGpuRecordValue("IsSupVidPnPaths", 0);
+    TgGpuRecordValue("IsSupVidPnTargets", 0);
+    TgGpuRecordValue("IsSupVidPnSrc0", -1);
+    TgGpuRecordValue("IsSupVidPnSrc1", -1);
+    TgGpuRecordValue("IsSupVidPnActive0", -1);
+    TgGpuRecordValue("IsSupVidPnActive1", -1);
+    PANEL_PATH paths[2] = {0};
+    ULONG count = 0;
+    NTSTATUS status = acquire_all_paths(adapter, args->hDesiredVidPn, paths, 2, &count);
+    TgGpuRecordValue("IsSupVidPnPaths", (long)count);
+    /* IsSupVidPnReason / IsSupReason: 0=ok, 1=count>2/invalid topology,
+     * 2=bad source, 3=bad target, 4=duplicate target, 5=external validate,
+     * 6=internal validate, 7=reserved, 8=source1 on internal target,
+     * 9=acquire error, 10=Clone (s0->t0+s0->t1), 11=Extend unsupported,
+     * 12=invalid topology. */
+    ULONG reason = 0;
+    if (status == STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY) {
+        TgGpuRecordValue("IsSupVidPnReason", 1);
+        TgGpuRecordValue("IsSupReason", 1);
         return STATUS_SUCCESS;
-    if (!NT_SUCCESS(status))
+    }
+    if (!NT_SUCCESS(status)) {
+        TgGpuRecordValue("IsSupVidPnReason", 9);
+        TgGpuRecordValue("IsSupReason", 9);
         return status;
-    if (!path.Path) {
-        args->IsVidPnSupported = TRUE; /* No output is a valid topology. */
+    }
+    if (!count) {
+        args->IsVidPnSupported = TRUE;
+        TgGpuRecordValue("IsSupTopology", PT_Internal);
+        TgGpuRecordValue("IsSupVidPnReason", 0);
+        TgGpuRecordValue("IsSupReason", 0);
+        TgGpuRecordValue("IsSupVidPnResult", 1);
+        TgGpuRecordValue("IsSupResult", 1);
         return STATUS_SUCCESS;
     }
 
-    if (supported_path(adapter, path.Path)) {
-        enum panel_mode_state source, target;
-        BOOLEAN external=TgGpuDockTarget(adapter,path.Path->VidPnTargetId);
-        status = pinned_source(path.VidPn, args->hDesiredVidPn, external,&source);
-        if (NT_SUCCESS(status))
-            status = pinned_target(path.VidPn, args->hDesiredVidPn, path.Path->VidPnTargetId, external,&target);
-        if (NT_SUCCESS(status))
-            args->IsVidPnSupported = source != PanelModeUnsupported &&
-                target != PanelModeUnsupported &&
-                (source==PanelModeUnpinned||target==PanelModeUnpinned||source==target) &&
-                (!external||((source==PanelModeUnpinned||(TgGpuDockModes(adapter)&dock_mode(source)))&&
-                             (target==PanelModeUnpinned||(TgGpuDockModes(adapter)&dock_mode(target)))&&TgGpuDockModes(adapter)));
+    BOOLEAN supported = TRUE;
+    ULONG external_index = 0;
+    D3DDDI_VIDEO_PRESENT_TARGET_ID targets[2] = {0};
+    ULONG rotations[2] = {0}, scalings[2] = {0};
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID sources[2] = {0};
+    for (ULONG i = 0; i < count; ++i) {
+        const D3DKMDT_VIDPN_PRESENT_PATH *path = paths[i].Path;
+        targets[i] = path->VidPnTargetId;
+        sources[i] = path->VidPnSourceId;
+        rotations[i] = (ULONG)path->ContentTransformation.Rotation;
+        scalings[i] = (ULONG)path->ContentTransformation.Scaling;
+        const BOOLEAN external = TgGpuDockTarget(adapter, path->VidPnTargetId);
+        if (path->VidPnTargetId != adapter->Panel.Boot.TargetId && !external) {
+            supported = FALSE; if (!reason) reason = 3;
+        } else if (external) {
+            if (path->VidPnSourceId != 0 && path->VidPnSourceId != 1) {
+                supported = FALSE; if (!reason) reason = 2;
+            }
+            external_index = i;
+        } else {
+            if (path->VidPnSourceId != 0) {
+                supported = FALSE; if (!reason) reason = 8;
+            }
+        }
+        for (ULONG j = 0; j < i; ++j)
+            if (targets[j] == targets[i]) {
+                supported = FALSE; if (!reason) reason = 4;
+            }
     }
-    NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
-    return NT_SUCCESS(status) ? release : status;
+    const enum panel_topology topo = classify_topology(adapter, paths, count);
+    TgGpuRecordValue("IsSupTopology", (long)topo);
+    TgGpuRecordValue("IsSupVidPnTargets", (long)(targets[0] | (count > 1 ? (targets[1] << 8) : 0)));
+    TgGpuRecordValue("IsSupVidPnTarget0", (long)targets[0]);
+    TgGpuRecordValue("IsSupVidPnTarget1", count > 1 ? (long)targets[1] : -1);
+    TgGpuRecordValue("IsSupVidPnSrc0", (long)sources[0]);
+    TgGpuRecordValue("IsSupVidPnSrc1", count > 1 ? (long)sources[1] : -1);
+    TgGpuRecordValue("IsSupVidPnRot0", (long)rotations[0]);
+    TgGpuRecordValue("IsSupVidPnRot1", count > 1 ? (long)rotations[1] : -1);
+    TgGpuRecordValue("IsSupVidPnScale0", (long)scalings[0]);
+    TgGpuRecordValue("IsSupVidPnScale1", count > 1 ? (long)scalings[1] : -1);
+
+    if (supported) {
+        if (topo == PT_Clone) {
+            /* s0->t0 + s0->t1 = Clone; external DC cannot scan the portrait
+             * internal source. Reject with reason 10 (was the 57 probes). */
+            supported = FALSE; reason = 10;
+        } else if (topo == PT_Extend) {
+            /* s0->t0 + s1->t1 = Extend needs 2 active paths; hardware/SetTimings
+             * supports only one active. Reject with reason 11. */
+            supported = FALSE; reason = 11;
+        } else if (topo == PT_External) {
+            if (!NT_SUCCESS(validate_external_modes(adapter,
+                    args->hDesiredVidPn, &paths[external_index], FALSE, NULL, NULL))) {
+                supported = FALSE; reason = 5;
+            }
+        } else if (topo == PT_Internal) {
+            if (!NT_SUCCESS(validate_internal_modes(adapter,
+                    args->hDesiredVidPn, &paths[0], FALSE))) {
+                supported = FALSE; reason = 6;
+            }
+        } else {
+            supported = FALSE; reason = 12;
+        }
+    }
+    args->IsVidPnSupported = supported;
+    TgGpuRecordValue("IsSupVidPnReason", (long)reason);
+    TgGpuRecordValue("IsSupReason", (long)reason);
+    TgGpuRecordValue("IsSupVidPnResult", (long)args->IsVidPnSupported);
+    TgGpuRecordValue("IsSupResult", (long)args->IsVidPnSupported);
+    release_all_paths(paths, count);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS APIENTRY query_hardware_capability(HANDLE context, DXGKARG_QUERYVIDPNHWCAPABILITY *args)
 {
     const TG_GPU_ADAPTER *adapter = context;
     PAGED_CODE();
+    TgGpuRecordValue("QHwCaps", 1);
     if (!adapter || !args || !args->hFunctionalVidPn)
         return STATUS_INVALID_PARAMETER;
     if (!adapter->Panel.Dc.owned)
         return STATUS_DEVICE_NOT_READY;
-    if (args->SourceId != 0)
+    if (args->SourceId != 0 && args->SourceId != 1)
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
     if (args->TargetId != adapter->Panel.Boot.TargetId && !TgGpuDockTarget(adapter,args->TargetId))
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
@@ -424,105 +699,224 @@ static NTSTATUS APIENTRY enumerate_modes(HANDLE context, const DXGKARG_ENUMVIDPN
     if (!adapter || !args)
         return STATUS_INVALID_PARAMETER;
     TgGpuRecordValue("EnumCofunc", 1);
+    TgGpuRecordValue("EnumCount",(long)InterlockedIncrement(&adapter->Dock.EnumCount));
     if (!adapter->Panel.Dc.owned)
         return STATUS_DEVICE_NOT_READY;
     D3DKMDT_HVIDPN vidpn = args->hConstrainingVidPn;
-    PANEL_PATH path = {0};
-    NTSTATUS status = acquire_path(adapter, vidpn, &path);
-    if (!NT_SUCCESS(status) || !path.Path)
+    PANEL_PATH paths[2] = {0};
+    ULONG count = 0;
+    NTSTATUS status = acquire_all_paths(adapter, vidpn, paths, 2, &count);
+    TgGpuRecordValue("EnumPaths", (long)count);
+    { ULONG oldmax=adapter->Dock.EnumPathsMax;
+      while(count>oldmax&&InterlockedCompareExchange(&adapter->Dock.EnumPathsMax,(LONG)count,(LONG)oldmax)!= (LONG)oldmax)
+          oldmax=adapter->Dock.EnumPathsMax;
+      TgGpuRecordValue("EnumPathsMax",(long)adapter->Dock.EnumPathsMax); }
+    TgGpuRecordValue("EnumResult", (long)status);
+    if (!NT_SUCCESS(status) || !count) {
+        release_all_paths(paths, count);
         return status;
-    D3DDDI_VIDEO_PRESENT_TARGET_ID target = path.Path->VidPnTargetId;
-    if (!supported_path(adapter, path.Path)) {
+    }
+
+    ULONG external_index = 0, internal_index = 0;
+    BOOLEAN external_seen = FALSE, internal_seen = FALSE;
+    for (ULONG i = 0; i < count; ++i) {
+        if (TgGpuDockTarget(adapter, paths[i].Path->VidPnTargetId)) {
+            external_seen = TRUE; external_index = i;
+        } else {
+            internal_seen = TRUE; internal_index = i;
+        }
+    }
+    for (ULONG i = 0; i < count; ++i) {
+        if (TgGpuDockTarget(adapter, paths[i].Path->VidPnTargetId)) {
+            InterlockedExchange(&adapter->Dock.EnumSawTarget1,1);
+            InterlockedExchange(&adapter->Dock.EnumSawExternal,1);
+        }
+    }
+    const enum panel_topology topo = classify_topology(adapter, paths, count);
+    TgGpuRecordValue("EnumTopology", (long)topo);
+    const LONG enum_t1 = external_seen ? (long)paths[external_index].Path->VidPnTargetId : -1;
+    TgGpuRecordValue("EnumSawTarget1",(long)adapter->Dock.EnumSawTarget1);
+    TgGpuRecordValue("EnumSawExternal",(long)adapter->Dock.EnumSawExternal);
+    TgGpuRecordValue("EnumTarget0", (long)paths[0].Path->VidPnTargetId);
+    /* 39.17: EnumTarget1 means the external target when present (not paths[1]).
+     * External-only has one path (s1->t1): EnumPaths=1, EnumTarget1=1,
+     * EnumTarget=1. Clone/Extend are not enumerated for target1. */
+    TgGpuRecordValue("EnumTarget1", enum_t1);
+    TgGpuRecordValue("EnumSrc0", (long)paths[0].Path->VidPnSourceId);
+    TgGpuRecordValue("EnumSrc1", count > 1 ? (long)paths[1].Path->VidPnSourceId : -1);
+    TgGpuRecordValue("EnumPivot", (long)args->EnumPivotType);
+    TgGpuRecordValue("EnumPivotTarget",
+        (args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET ||
+         args->EnumPivotType == D3DKMDT_EPT_SCALING ||
+         args->EnumPivotType == D3DKMDT_EPT_ROTATION)
+        ? (long)args->EnumPivot.VidPnTargetId : -1);
+    TgGpuRecordValue("PathRot0", (long)path_rotation(paths[0].Path));
+    TgGpuRecordValue("PathRot1", count > 1 ? (long)path_rotation(paths[1].Path) : -1);
+    TgGpuRecordValue("RotSupport0", (long)(TgGpuDockTarget(adapter, paths[0].Path->VidPnTargetId) ? 0x1 : 0xF));
+    TgGpuRecordValue("RotSupport1", count > 1
+        ? (long)(TgGpuDockTarget(adapter, paths[1].Path->VidPnTargetId) ? 0x1 : 0xF) : -1);
+    ULONG enum_target = (topo==PT_External)?(ULONG)enum_t1:0;
+    if (topo == PT_Clone || topo == PT_Extend || topo == PT_Invalid) {
+        TgGpuRecordValue("EnumTarget", (long)enum_target);
+        TgGpuRecordValue("EnumResult", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+        release_all_paths(paths, count);
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    }
+
+    if (external_seen) {
+        PANEL_PATH *ext = &paths[external_index];
+        enum_target = ext->Path->VidPnTargetId;
+        const D3DDDI_VIDEO_PRESENT_SOURCE_ID ext_source = ext->Path->VidPnSourceId;
+        const BOOLEAN ext_source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
+            args->EnumPivot.VidPnSourceId == ext_source;
+        enum panel_mode_state source_mode, target_mode;
+        status = pinned_source(ext->VidPn, vidpn, ext_source, TRUE, &source_mode);
+        if (NT_SUCCESS(status))
+            status = pinned_target(ext->VidPn, vidpn, enum_target, TRUE, &target_mode);
+        ULONG dock_mask = TgGpuDockModes(adapter);
+        if (NT_SUCCESS(status) && dock_mask) {
+            if (source_mode != PanelModeUnpinned) dock_mask &= dock_mode(source_mode);
+            if (target_mode != PanelModeUnpinned) dock_mask &= dock_mode(target_mode);
+        }
+        if (!NT_SUCCESS(status) || !dock_mask || target_mode == PanelModeUnsupported ||
+            source_mode == PanelModeUnsupported || source_mode == PanelModeNative) {
+            status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+        } else {
+            /* 39.17: external-only source must be Unpinned or a dock-mode match
+             * (strict source rule, same as validate_external_modes). */
+            BOOLEAN include_internal = FALSE;
+            enum panel_mode_state internal_source = PanelModeUnsupported;
+            enum panel_mode_state internal_target = PanelModeUnsupported;
+            if (internal_seen) {
+                PANEL_PATH *in = &paths[internal_index];
+                if (NT_SUCCESS(pinned_source(in->VidPn, vidpn, in->Path->VidPnSourceId, FALSE, &internal_source)) &&
+                    NT_SUCCESS(pinned_target(in->VidPn, vidpn, in->Path->VidPnTargetId, FALSE, &internal_target)) &&
+                    internal_source != PanelModeUnsupported && internal_target != PanelModeUnsupported)
+                    include_internal = TRUE;
+            }
+            const BOOLEAN target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
+                args->EnumPivot.VidPnTargetId == enum_target;
+            if (source_mode == PanelModeUnpinned && !ext_source_pivot)
+                status = add_source(ext->VidPn, vidpn, ext_source,
+                    adapter->Panel.Boot.ColorFormat, dock_mask, include_internal);
+            if (NT_SUCCESS(status) && target_mode == PanelModeUnpinned && !target_pivot)
+                status = add_target(ext->VidPn, vidpn, enum_target, dock_mask);
+            if (NT_SUCCESS(status) && include_internal) {
+                PANEL_PATH *in = &paths[internal_index];
+                const BOOLEAN in_source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
+                    args->EnumPivot.VidPnSourceId == in->Path->VidPnSourceId;
+                const BOOLEAN in_target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
+                    args->EnumPivot.VidPnTargetId == in->Path->VidPnTargetId;
+                if (internal_source == PanelModeUnpinned && !in_source_pivot)
+                    status = add_source(in->VidPn, vidpn, in->Path->VidPnSourceId,
+                        adapter->Panel.Boot.ColorFormat, 0, TRUE);
+                if (NT_SUCCESS(status) && internal_target == PanelModeUnpinned && !in_target_pivot)
+                    status = add_target(in->VidPn, vidpn, in->Path->VidPnTargetId, 0);
+                if (NT_SUCCESS(status))
+                    status = update_path_support(args, in, FALSE, path_rotation(in->Path));
+                if (NT_SUCCESS(status))
+                    TgGpuRecordValue("EnumInternalTarget", (long)in->Path->VidPnTargetId);
+            }
+            if (NT_SUCCESS(status))
+                status = update_path_support(args, ext, TRUE, path_rotation(ext->Path));
+        }
+    } else if (internal_seen && count == 1) {
+        PANEL_PATH *in = &paths[internal_index];
+        enum_target = in->Path->VidPnTargetId;
+        const D3DDDI_VIDEO_PRESENT_SOURCE_ID in_source = in->Path->VidPnSourceId;
+        const BOOLEAN source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
+            args->EnumPivot.VidPnSourceId == in_source;
+        enum panel_mode_state source_mode, target_mode;
+        status = pinned_source(in->VidPn, vidpn, in_source, FALSE, &source_mode);
+        if (NT_SUCCESS(status))
+            status = pinned_target(in->VidPn, vidpn, enum_target, FALSE, &target_mode);
+        if (!NT_SUCCESS(status) || source_mode == PanelModeUnsupported ||
+            target_mode == PanelModeUnsupported) {
+            status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+        } else {
+            const BOOLEAN target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
+                args->EnumPivot.VidPnTargetId == enum_target;
+            if (source_mode == PanelModeUnpinned && !source_pivot)
+                status = add_source(in->VidPn, vidpn, in_source,
+                    adapter->Panel.Boot.ColorFormat, 0, TRUE);
+            if (NT_SUCCESS(status) && target_mode == PanelModeUnpinned && !target_pivot)
+                status = add_target(in->VidPn, vidpn, enum_target, 0);
+            if (NT_SUCCESS(status))
+                status = update_path_support(args, in, FALSE, path_rotation(in->Path));
+        }
+    } else {
         status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
-        goto done;
     }
-
-    enum panel_mode_state source_mode, target_mode;
-    BOOLEAN external=TgGpuDockTarget(adapter,target);
-    status = pinned_source(path.VidPn, vidpn, external,&source_mode);
-    if (NT_SUCCESS(status))
-        status = pinned_target(path.VidPn, vidpn, target, external,&target_mode);
-    if (!NT_SUCCESS(status))
-        goto done;
-    const D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation = path.Path->ContentTransformation.Rotation;
-    if (source_mode == PanelModeUnsupported || target_mode == PanelModeUnsupported) {
-        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
-        goto done;
-    }
-    ULONG mask=external?TgGpuDockModes(adapter):0;
-    if(external) {
-        if(source_mode!=PanelModeUnpinned)mask&=dock_mode(source_mode);
-        if(target_mode!=PanelModeUnpinned)mask&=dock_mode(target_mode);
-        if(!mask){status=STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;goto done;}
-    }
-
-    const bool source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
-        args->EnumPivot.VidPnSourceId == 0;
-    const bool target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
-        args->EnumPivot.VidPnTargetId == target;
-    if (source_mode == PanelModeUnpinned && !source_pivot)
-        status = add_source(path.VidPn, vidpn, adapter->Panel.Boot.ColorFormat,mask);
-    if (NT_SUCCESS(status) && target_mode == PanelModeUnpinned && !target_pivot)
-        status = add_target(path.VidPn, vidpn, target,mask);
-    if (!NT_SUCCESS(status))
-        goto done;
-
-    D3DKMDT_VIDPN_PRESENT_PATH update = *path.Path;
-    const bool path_pivot = (args->EnumPivotType == D3DKMDT_EPT_SCALING ||
-        args->EnumPivotType == D3DKMDT_EPT_ROTATION) &&
-        args->EnumPivot.VidPnSourceId == 0 && args->EnumPivot.VidPnTargetId == target;
-    if (args->EnumPivotType != D3DKMDT_EPT_SCALING || !path_pivot)
-        update.ContentTransformation.ScalingSupport =
-            (D3DKMDT_VIDPN_PRESENT_PATH_SCALING_SUPPORT){.Identity = 1};
-    if (!fixed_rotation(rotation) &&
-        (args->EnumPivotType != D3DKMDT_EPT_ROTATION || !path_pivot)) {
-        update.ContentTransformation.RotationSupport =
-            (D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT){.Identity = 1,
-                .Rotate90 = !external, .Rotate180 = !external, .Rotate270 = !external, .Offset0 = 1};
-    }
-    status = path.Topology->pfnUpdatePathSupportInfo(path.Handle, &update);
-done:
-    {
-        NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
-        return NT_SUCCESS(status) ? release : status;
-    }
+    TgGpuRecordValue("EnumTarget", (long)enum_target);
+    TgGpuRecordValue("EnumResult", (long)status);
+    release_all_paths(paths, count);
+    return status;
 }
 
 static NTSTATUS validate_commit(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
     bool inherited, bool *attached, D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation,
-    ULONG *target_uid,ULONG *mode_id)
+    ULONG *target_uid,ULONG *mode_id,ULONG *source_id)
 {
-    PANEL_PATH path = {0};
-    NTSTATUS status = acquire_path(adapter, vidpn, &path);
-    if (!NT_SUCCESS(status))
-        return status;
-    *attached = path.Path != NULL;
-    *mode_id=0;
-    *target_uid=*attached?path.Path->VidPnTargetId:
-        adapter->Dock.Selected?adapter->Dock.Target:adapter->Panel.Boot.TargetId;
+    *attached = false;
+    *mode_id = 0;
+    *source_id = 0;
+    *target_uid = adapter->Dock.Selected ? adapter->Dock.Target : adapter->Panel.Boot.TargetId;
     if (rotation)
-        *rotation = *attached ? path_rotation(path.Path) : D3DKMDT_VPPR_IDENTITY;
-    if (!*attached)
-        return STATUS_SUCCESS;
-
-    if (!supported_path(adapter, path.Path)) {
-        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
-    } else {
-        enum panel_mode_state source, target;
-        BOOLEAN external=TgGpuDockTarget(adapter,*target_uid);
-        status = pinned_source(path.VidPn, vidpn, external,&source);
-        if (NT_SUCCESS(status))
-            status = pinned_target(path.VidPn, vidpn, path.Path->VidPnTargetId, external,&target);
-        if (NT_SUCCESS(status) && (source == PanelModeUnsupported ||
-            target == PanelModeUnsupported ||
-            (source!=PanelModeUnpinned&&target!=PanelModeUnpinned&&source!=target) ||
-            ((!inherited||external) && (source == PanelModeUnpinned || target == PanelModeUnpinned)) ||
-            (external&&!(TgGpuDockModes(adapter)&dock_mode(target)))))
-            status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
-        if(NT_SUCCESS(status)&&external)*mode_id=dock_mode(target);
+        *rotation = D3DKMDT_VPPR_IDENTITY;
+    TgGpuRecordValue("ValidatePaths", 0);
+    TgGpuRecordValue("ValidateResult", 0);
+    PANEL_PATH paths[2] = {0};
+    ULONG count = 0;
+    NTSTATUS status = acquire_all_paths(adapter, vidpn, paths, 2, &count);
+    TgGpuRecordValue("ValidatePaths", (long)count);
+    if (!NT_SUCCESS(status) || !count) {
+        if (NT_SUCCESS(status)) {
+            TgGpuRecordValue("ValidateTopology", PT_Internal);
+            TgGpuRecordValue("ValidateResult", (long)STATUS_SUCCESS);
+            release_all_paths(paths, count);
+            return STATUS_SUCCESS;
+        }
+        TgGpuRecordValue("ValidateResult", (long)status);
+        return status;
     }
-    NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
-    return NT_SUCCESS(status) ? release : status;
+
+    const enum panel_topology topo = classify_topology(adapter, paths, count);
+    TgGpuRecordValue("ValidateTopology", (long)topo);
+    if (topo != PT_Internal && topo != PT_External) {
+        /* Clone (s0->t0+s0->t1) / Extend (s0->t0+s1->t1) / invalid: reject. */
+        TgGpuRecordValue("ValidateResult", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
+        release_all_paths(paths, count);
+        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    }
+    ULONG external_index = 0;
+    for (ULONG i = 0; i < count; ++i) {
+        const D3DKMDT_VIDPN_PRESENT_PATH *p = paths[i].Path;
+        if (TgGpuDockTarget(adapter, p->VidPnTargetId)) {
+            external_index = i;
+        }
+    }
+    if (topo == PT_External) {
+        PANEL_PATH *ext = &paths[external_index];
+        *attached = true;
+        *target_uid = ext->Path->VidPnTargetId;
+        *source_id = ext->Path->VidPnSourceId;
+        TgGpuRecordValue("ValidateTarget", (long)*target_uid);
+        TgGpuRecordValue("ValidateExternal", 1);
+        status = validate_external_modes(adapter, vidpn, ext, !inherited, mode_id, rotation);
+    } else {
+        PANEL_PATH *in = &paths[0];
+        *attached = true;
+        *target_uid = in->Path->VidPnTargetId;
+        *source_id = in->Path->VidPnSourceId;
+        TgGpuRecordValue("ValidateTarget", (long)*target_uid);
+        TgGpuRecordValue("ValidateExternal", 0);
+        status = validate_internal_modes(adapter, vidpn, in, !inherited);
+        if (NT_SUCCESS(status) && rotation)
+            *rotation = path_rotation(in->Path);
+    }
+    TgGpuRecordValue("ValidateResult", (long)status);
+    release_all_paths(paths, count);
+    return status;
 }
 
 /* Validate the path for one target in a possibly multi-path VidPn, using the
@@ -545,24 +939,28 @@ static NTSTATUS validate_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vid
     if (!found)
         return STATUS_SUCCESS;
     *attached = true;
+    const BOOLEAN external = TgGpuDockTarget(adapter, target);
     if (!supported_path(adapter, path.Path)) {
         status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+    } else if (external) {
+        /* 39.7: external target validation is target/mode-centric; a source0
+         * pinned to the internal native mode is allowed (shared-source form).
+         * SetTimings may carry an unpinned target mode (mode_id=0 falls back to
+         * the preferred dock mode in TgGpuDockSetTarget). */
+        status = validate_external_modes(adapter, vidpn, &path, FALSE, mode_id, rotation);
     } else {
         enum panel_mode_state source, target_mode;
-        BOOLEAN external = TgGpuDockTarget(adapter, target);
-        status = pinned_source(path.VidPn, vidpn, external, &source);
+        status = pinned_source(path.VidPn, vidpn, path.Path->VidPnSourceId, FALSE, &source);
         if (NT_SUCCESS(status))
-            status = pinned_target(path.VidPn, vidpn, target, external, &target_mode);
+            status = pinned_target(path.VidPn, vidpn, target, FALSE, &target_mode);
         if (NT_SUCCESS(status) && (source == PanelModeUnsupported ||
             target_mode == PanelModeUnsupported ||
             (source != PanelModeUnpinned && target_mode != PanelModeUnpinned && source != target_mode) ||
-            ((!inherited || external) && (source == PanelModeUnpinned || target_mode == PanelModeUnpinned)) ||
-            (external && !(TgGpuDockModes(adapter) & dock_mode(target_mode)))))
+            (!inherited && (source == PanelModeUnpinned || target_mode == PanelModeUnpinned))))
             status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
         if (NT_SUCCESS(status)) {
             *rotation = path_rotation(path.Path);
-            if (external)
-                *mode_id = dock_mode(target_mode);
+            *mode_id = 0;
         }
     }
     NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
@@ -662,28 +1060,37 @@ static NTSTATUS commit_vidpn_impl(HANDLE context, const DXGKARG_COMMITVIDPN *arg
         return STATUS_INVALID_PARAMETER;
     if (args->AffectedVidPnSourceId != 0 && args->AffectedVidPnSourceId != D3DDDI_ID_ALL)
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+    TgGpuRecordValue("CommitPoweredOff",(long)args->Flags.PathPoweredOff);
+    InterlockedExchange(&adapter->Dock.CommitSeen,1);
+    TgGpuRecordValue("CommitSeen",1);
     bool attached;
-    ULONG target,mode;
+    ULONG target,mode,source;
     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation;
-    NTSTATUS status = validate_commit(adapter, args->hFunctionalVidPn, false, &attached, &rotation,&target,&mode);
+    NTSTATUS status = validate_commit(adapter, args->hFunctionalVidPn, false, &attached, &rotation,&target,&mode,&source);
+    InterlockedExchange(&adapter->Dock.ValidateSeen,1);
+    adapter->Dock.ValidateResultLast=status;
+    TgGpuRecordValue("ValidateSeen",1);
+    TgGpuRecordValue("ValidateResultLast",(long)status);
     if (!NT_SUCCESS(status))
         return status;
     /* DSI timings do not rotate. SetVidPnSourceAddress programs the bound
      * primary's dimensions/pitch/orientation atomically, before or after this
      * modeset. Never reinterpret a previous primary using the new path angle. */
-    status = TgGpuDockSetTarget(adapter,target,mode,attached && !args->Flags.PathPoweredOff);
+    status = TgGpuDockSetTarget(adapter,target,mode,attached && !args->Flags.PathPoweredOff,source);
     if (NT_SUCCESS(status))
         adapter->Panel.PathRotation = rotation;
     return status;
 }
 
-static void fill_timing_result(DXGK_SET_TIMING_PATH_INFO *path)
+enum { TgGpuLinkConfigurationFailed = 13 };
+static void fill_timing_result(DXGK_SET_TIMING_PATH_INFO *path, NTSTATUS status)
 {
     path->OutputFlags = 0;
     path->TargetState = (DXGK_CONNECTION_CHANGE){
         .ConnectionChangeId = (ULONGLONG)InterlockedIncrement64(&timing_change_id),
         .TargetId = path->VidPnTargetId,
-        .ConnectionStatus = TgGpuLinkConfigurationSucceeded,
+        .ConnectionStatus = NT_SUCCESS(status) ? TgGpuLinkConfigurationSucceeded
+                                               : TgGpuLinkConfigurationFailed,
     };
     /* NONE / SEAMLESS / NONE; these UINT8 enum values are C++-only too. */
     path->DiagnosticInfo = 0x00ffffff;
@@ -697,6 +1104,8 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
         (args->PathCount && !args->pSetTimingPathInfo))
         return STATUS_INVALID_PARAMETER;
     args->pResultsFlags->Value = 0;
+    InterlockedExchange(&adapter->Dock.SetTimingsSeen,1);
+    TgGpuRecordValue("SetTimingsSeen",1);
     TgGpuRecordValue("set_timings", 1);
     TgGpuRecordValue("SetTimingsPathCount", (long)args->PathCount);
     if (!args->PathCount)
@@ -706,7 +1115,9 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
      * is deactivated and the new path activated. Only one active path is
      * legal (one source), all inactive paths are deactivated first, and every
      * path gets a complete result record. */
-    ULONG active_count = 0, active_target = 0;
+    ULONG active_count = 0, active_target = 0, active_source = 0;
+    TgGpuRecordValue("SetTimingsSrc0", args->PathCount ? (long)(TgGpuDockTarget(adapter,args->pSetTimingPathInfo[0].VidPnTargetId)?1u:0u) : -1);
+    TgGpuRecordValue("SetTimingsSrc1", args->PathCount > 1 ? (long)(TgGpuDockTarget(adapter,args->pSetTimingPathInfo[1].VidPnTargetId)?1u:0u) : -1);
     for (ULONG i = 0; i < args->PathCount; ++i) {
         DXGK_SET_TIMING_PATH_INFO *p = &args->pSetTimingPathInfo[i];
         if (p->VidPnTargetId != adapter->Panel.Boot.TargetId &&
@@ -720,12 +1131,14 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
         if (p->Input.Active) {
             ++active_count;
             active_target = p->VidPnTargetId;
+            active_source = TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u;
             if (active_count > 1)
                 return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
         }
     }
     TgGpuRecordValue("SetTimingsActiveCount", (long)active_count);
     TgGpuRecordValue("SetTimingsActiveTarget", (long)active_target);
+    TgGpuRecordValue("SetTimingsActiveSource", (long)active_source);
 
     NTSTATUS status = STATUS_SUCCESS;
     /* Deactivate every inactive path before activating the new one. */
@@ -733,7 +1146,7 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
         DXGK_SET_TIMING_PATH_INFO *p = &args->pSetTimingPathInfo[i];
         if (p->Input.Active)
             continue;
-        status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, 0, FALSE);
+        status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, 0, FALSE, TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u);
         TgGpuRecordValue("SetTimingsDeactivateStatus", (long)status);
     }
     if (NT_SUCCESS(status) && active_count) {
@@ -756,14 +1169,14 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
             if (NT_SUCCESS(status) && !attached && TgGpuDockTarget(adapter, p->VidPnTargetId))
                 status = STATUS_NOT_SUPPORTED;
             if (NT_SUCCESS(status)) {
-                status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, mode, TRUE);
+                status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, mode, TRUE, TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u);
                 if (NT_SUCCESS(status) && attached)
                     adapter->Panel.PathRotation = rotation;
             }
         }
     }
     for (ULONG i = 0; i < args->PathCount; ++i)
-        fill_timing_result(&args->pSetTimingPathInfo[i]);
+        fill_timing_result(&args->pSetTimingPathInfo[i], status);
     return status;
 }
 
@@ -773,9 +1186,9 @@ static NTSTATUS source_visibility_impl(HANDLE context,
     PAGED_CODE();
     if (!context || !args)
         return STATUS_INVALID_PARAMETER;
-    if (args->VidPnSourceId != 0)
+    if (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)
         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
-    return TgGpuDockSetVisibility(context, args->Visible);
+    return TgGpuDockSetVisibility(context, args->VidPnSourceId, args->Visible);
 }
 
 static NTSTATUS update_active_path_impl(HANDLE context,
@@ -825,6 +1238,7 @@ static NTSTATUS APIENTRY name(HANDLE context, type *args) \
     const ULONG path=args?(path_id):0, angle=args?(rotation):0, flags=args?(input_flags):0; \
     trace_display(adapter,operation,0,STATUS_PENDING,before,path,angle,flags); \
     NTSTATUS status=name##_impl(context,args); \
+    TgGpuRecordValue(#name,(long)status); \
     trace_display(adapter,operation,1,status,before,path,angle,flags); \
     return status; \
 }

@@ -143,11 +143,35 @@ static void write_named_raw(const char *name, long value)
     WCHAR wname[64];
     ULONG i = 0;
     ULONG data = (ULONG)value;
+    if (!name || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
     while (name[i] && i < RTL_NUMBER_OF(wname) - 1) {
         wname[i] = (WCHAR)(UCHAR)name[i];
         i++;
     }
     wname[i] = 0;
+    /* AUDIT2 C / build39.3: RtlWriteRegistryValue did not reliably create
+     * previously-missing names, so the new tripwires never appeared. Open (or
+     * create) the Parameters key with KEY_SET_VALUE and use ZwSetValueKey,
+     * which creates a missing value and overwrites an existing one. */
+    UNICODE_STRING key_path, value_name;
+    RtlInitUnicodeString(&key_path,
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\tegragpurender\\Parameters");
+    RtlInitUnicodeString(&value_name, wname);
+    OBJECT_ATTRIBUTES oa;
+    InitializeObjectAttributes(&oa, &key_path,
+        OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    HANDLE key = NULL;
+    ULONG disposition = 0;
+    NTSTATUS status = ZwCreateKey(&key, KEY_SET_VALUE, &oa, 0, NULL,
+        REG_OPTION_NON_VOLATILE, &disposition);
+    if (NT_SUCCESS(status) && key) {
+        status = ZwSetValueKey(key, &value_name, 0, REG_DWORD, &data, sizeof(data));
+        ZwClose(key);
+        if (NT_SUCCESS(status))
+            return;
+    }
+    /* Last-resort fallback for environments where the direct key open fails. */
     (VOID)RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"tegragpurender\\Parameters",
                                 wname, REG_DWORD, &data, sizeof(data));
 }
@@ -187,10 +211,9 @@ void TgGpuResetTripwires(void)
     static const char *const names[] = {
         "QChildRelations", "QChildRelationsBytes", "BootTargetId", "BootAcpiId",
         "QChildStatus", "QChildStatusUid", "QChildStatusType",
-        "QDevDesc", "QDevDescUid", "RecModes", "RecModesTarget", "UpdLinkInfo",
+        "QDevDesc", "QDevDescUid", "RecModes", "RecModesTarget",
         "IsSupVidPn", "IsSupVidPnResult", "QHwCaps", "EnumCofunc",
         "commit_vidpn", "set_timings", "update_active_path", "source_visibility",
-        "SetPrimary", "SetPrimaryMpo", "QAI_Type", "QAI_Status", "QAI_FailType",
         "ChildIndicated", "PanelStatus",
         "PanelRes", "PanelRegs", "PanelSeg", "PanelAcq", "PanelSync", "PanelDc",
         "PanelBootW", "PanelBootH", "PanelBootPitch", "PanelBootFmt",
@@ -202,10 +225,97 @@ void TgGpuResetTripwires(void)
         "SetTimingsDeactivateStatus",
         "DockLinkFailures", "DockLinkRetryMs", "DockLinkBackoff",
         "DockSetTargetMappedMode", "DockPowerState", "DockPowerD0Skip",
-        "ChildIndicated",
         "DockHpdGate", "DockHpdProbed", "DockFlagsGate",
         "DockNotifyAttempt", "DockNotifyReady", "DockStatusInvalidHpdPoll",
-        "DockChildren",
+        "DockChildren", "DockAvailable", "DockStartStatus",
+        "DockFiles", "DockBatteryStatus", "DockDpUp", "DockDpFlags", "DockDpEpoch",
+        "DockOpenStatus", "DockClaimStatus", "DockHpdRead1", "DockHpdRead2",
+        "DockHpdValue", "DockQueryAddress", "DockQueryValue", "DockSmmuRead",
+        "DockSmmuValue", "DockAsidRead", "DockAsidValue", "DockDpEnable",
+        "DockClockResult", "DockAuxResult", "DockHpd", "DockAuxReady",
+        "DockCapsResult", "DockCaps0", "DockCaps1", "DockCaps2", "DockCaps14",
+        "DockCapsExtResult", "DockCapsCheck", "DockPowerRead", "DockSinkPower",
+        "DockPowerWrite", "DockEdidResult", "DockDiscoverMask", "DockConnected",
+        "DockModes", "DockLinkTrained", "DockSelected", "DockNotified",
+        "DockLinkStep", "DockLastStatus", "DockNotifyChildStatus",
+        "DockSetTargetActive", "DockSetTargetMode", "DockSetTargetTarget",
+        "DockSetTargetExternal", "DockSetTargetResult",
+        "QChildStatusConnected",
+        "IsSupVidPnPaths", "IsSupVidPnTargets", "IsSupVidPnTarget0", "IsSupVidPnTarget1",
+        "IsSupVidPnRot0", "IsSupVidPnRot1", "IsSupVidPnScale0", "IsSupVidPnScale1",
+        "EnumPaths", "EnumTarget", "EnumTarget0", "EnumTarget1", "EnumInternalTarget", "EnumResult",
+        "ValidatePaths", "ValidateTarget", "ValidateExternal", "ValidateResult",
+        "DockKmdEpoch", "DockBatteryValid", "DockBatteryLanes", "DockProvider", "DockCallbackMode",
+        "IsSupVidPnReason", "IsSupVidPnSrc0", "IsSupVidPnSrc1",
+        "IsSupVidPnActive0", "IsSupVidPnActive1", "EnumSrc0", "EnumSrc1",
+        "CommitPoweredOff",
+        "RotSupport", "RotSupport0", "RotSupport1", "PathRot", "PathRot0", "PathRot1",
+        "EnumPivot", "EnumPivotTarget",
+        "IsSupExt", "IsSupExtPerPath", "IsSupExtSrc", "IsSupExtTgt",
+        "IsSupExtSrcPinned", "IsSupExtTgtPinned", "IsSupExtMask",
+        "IsSupExtReqPinned", "IsSupExtStatus",
+        "QChildStatusDockTarget", "QChildStatusTgDock", "QChildStatusPanelHidden",
+        "ChildIndicateConnected", "ChildIndicatedCount", "ConnectIndicated",
+        "QChildStatusEarly", "QChildStatusCalls", "QChildStatusReturnStatus",
+        "QChildRelationsCount", "QChildUid1", "QChildRelationsDock",
+        "QChildRelationsCalls", "QChildRelationsWake", "QChildOptActive",
+        "ChildIndicateReturn",
+        "DockOpenStage", "DockQueryStatus", "DockHpdReadFail", "DockHpdCheck",
+        "DockDpEnableIgnored", "DockModeFallback", "DockOnline",
+        "DockSetTargetOpenStatus",
+        "SourceCount", "IsSupTopology", "IsSupResult", "IsSupReason",
+        "EnumTopology", "SetTimingsSrc0", "SetTimingsSrc1", "SetTimingsActiveSource",
+        "DockSetTargetSource", "B15Target0", "B15Selected", "B15PanelHidden",
+        "ValidateTopology",
+        "VisSource", "VisVisible", "VisApplied", "VisSource0", "VisSource1",
+        "DockActiveSource", "DockSourceVisible", "PanelSourceVisible",
+        "VisReset", "VisIgnoredSource", "VisActiveSource",
+        "DockFlipIrql", "DockFlipWait", "DockFlipPhase",
+        "DockFlipSyncStatus", "DockFlipSyncFallback",
+        "PrimCalls", "PrimSource", "PrimModeChange", "PrimHasAlloc", "PrimAddr", "PrimResult",
+        "PresentCalls", "PresentFlags", "PresentDma", "PresentFlip", "PresentResult",
+        "PresentBlt", "PresentWindow", "PresentResultLast",
+        "PresentFlipMode", "PresentFlipHandled", "PresentFlipAddr", "PresentFlipResult",
+        "PresentFlipAfterCopy", "PresentDstAddr", "PresentSrcAddr", "PresentDstPitch",
+        "MpoExternalCalls", "MpoPlane1Calls", "MpoEnabled1Calls", "FlipEnterCalls",
+        "PresentDstScanAddr", "PresentDstScanPitch", "PresentDstResolveFallback",
+        "PresentShadowToPrimary", "PresentCopySrc", "PresentCopyDst", "PresentCopyStatus",
+        "DstFormat", "DisplayedFormat", "MpoFormat", "MpoPitch",
+        "PFModeRead", "PFAction", "PresentCopyPitch", "PresentCopyFormat",
+        "PresentSource", "PresentGdi", "PresentPid",
+        "PresentSource0Calls", "PresentSource1Calls", "PresentExternalCalls",
+        "DockLinkStage", "DockFailDesiredMode", "DockFailActiveMode", "DockFailPublished",
+        "DockFailSelected", "DockFailTrained", "DockFailHpd", "DockFailEdid",
+        "DockKeepFrame", "DockKeepFrameResult", "DockLinkPollFailures",
+        "PresentDstAllocSeg", "PresentDstAllocOff", "PresentDstAllocBytes",
+        "PresentDstAllocWidth", "PresentDstAllocHeight", "PresentDstAllocPitch", "PresentDstAllocFormat",
+        "PresentDstGetStatus", "PresentDstResolveStatus",
+        "PresentCopyDone", "PresentFlipDeferred",
+        "VideoReady", "VideoModeW", "VideoModeH", "VideoPitch", "VideoAddrLow",
+        "DockWaitMs", "DockWaitResult", "DockWaitOnline",
+        "PrimResultLast", "MpoResultLast", "MpoPlaneLast", "MpoEnabledLast",
+        "MpoNativeRejectLast", "MpoFallbackLast", "MpoAddrLast", "PrimAddrLast",
+        "DockVideoQueueLastResult", "DockVideoLatchedAddr", "DockVideoLatchedVisible",
+        "MpoCalls", "MpoPlaneCount", "MpoSource", "MpoEnabled", "MpoAddr", "MpoResult",
+        "MpoNativeReject", "MpoFallback", "MpoCapsCalls", "MpoCapsSource",
+        "CheckMpoCalls", "CheckMpoPlaneCount", "CheckMpoSource", "CheckMpoSupported", "CheckMpoResult",
+        "FlipEnterCalls", "FlipRejectReason", "FlipToDockCalls", "DockFlipReapplyCalls", "FlipOrigin",
+        "DockPublished", "DockDisplayedAddr", "DockDisplayedPitch", "DockDisplayedVisible",
+        "DockPendingAddr", "DockPendingPitch", "DockPendingVisible",
+        "DockVideoLatchedAddr", "DockVideoLatchedVisible",
+        "DockVideoQueueCalls", "DockVideoQueueLastResult", "DockVblankAckCount",
+        "DockFlipCalls", "DockFlipVisibleIn", "DockFlipVisibleOut", "DockFlipReject",
+        "DockFlipStorageW", "DockFlipStorageH", "DockFlipStoragePitch",
+        "DockFlipModeW", "DockFlipModeH", "DockFlipAddr", "DockFlipSource",
+        "DockFlipLastResult",
+        "EnumSawTarget1", "EnumSawExternal", "EnumPathsMax", "EnumCount",
+        "IsSupExtCount", "IsSupExtResult1", "ValidateSeen", "ValidateResultLast",
+        "CommitSeen", "SetTimingsSeen", "SetTargetSeen",
+        "DockPollCount", "DockGateFails", "DockPollStage",
+        "DockReqPendingOp", "DockReqPendingAddr", "DockReqPendingMs",
+        "DockRetireStatus", "DockRetireFails",
+        "DockDpCbCount", "DockDpCbLastUp", "DockDpCbAgeMs",
+        "DockGate", "DockHpdLatched",
     };
     ULONG i;
     /* Bypass the first-occurrence cache on purpose: these names are distinct
@@ -213,8 +323,11 @@ void TgGpuResetTripwires(void)
     for (i = 0; i < RTL_NUMBER_OF(names); i++)
         write_named_raw(names[i], TG_TRIPWIRE_UNSET);
     /* F14: identify the image and this boot without relying on DriverVersion. */
-    write_named_raw("KmdBuild", 391);
+    write_named_raw("KmdBuild", 3929);
     write_named_raw("BootId", (long)(KeQueryInterruptTime() / 10000000ULL));
+    /* Canary: proves the reset path itself ran this boot. Canary names are
+     * deliberately not in names[] so the per-site canaries survive reset. */
+    write_named_raw("KmdCanaryReset", 3929);
 }
 
 /* Submission and present paths run this on their first transaction, possibly
@@ -225,6 +338,85 @@ void TgGpuRecordRingOnly(const char *name, long value)
 
 /* Last-writer-wins named value: used for counters and phase timings where the
  * newest sample is the interesting one. */
+
+/* 39.12: opt-in escape hatch. Default 0 = QueryChildStatus returns NOT_READY
+ * before EDID. Setting QChildOptimistic=1 in
+ * \Registry\Machine\System\CurrentControlSet\Services\tegragpurender\Parameters
+ * makes an early query return Connected=TRUE (no QChildStatusEarly trace). */
+BOOLEAN TgGpuQueryChildOptimistic(void)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return FALSE;
+    ULONG v = 2; /* 39.28 default B: Present Flip directly flips; A only cfg==1 */
+    static WCHAR key_path[] =
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\tegragpurender\\Parameters";
+    static WCHAR value_name_text[] = L"QChildOptimistic";
+    UNICODE_STRING path, value_name;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key = NULL;
+    ULONG returned = 0;
+    UCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG) + 8];
+    RtlInitUnicodeString(&path, key_path);
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
+        RtlInitUnicodeString(&value_name, value_name_text);
+        if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                buffer, sizeof(buffer), &returned)) &&
+            returned >= FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG))
+            v = *(PULONG)((KEY_VALUE_PARTIAL_INFORMATION *)buffer)->Data;
+        ZwClose(key);
+    }
+    return v != 0;
+}
+
+/* 39.22: PASSIVE-only forced writer that bypasses the first-occurrence cache.
+ * The dock poll thread (PASSIVE) flushes IRQL-safe memory counters here so
+ * DIRQL/DISPATCH updates (flip_action/latched/vblank/publish) are observable. */
+/* 39.24: PresentFlipCfg is the CONFIG value (never written by trace/reset):
+ *   0/1 = A: external Present Flip -> NOT_SUPPORTED; external Present Blt ->
+ *            after-copy TgGpuDockFlip (re-arm video layer)
+ *   2   = B: external Present Flip -> direct TgGpuDockFlip; external Blt after-copy flip
+ *   3   = C: external Present Flip + Blt -> NOT_SUPPORTED (force SetVidPnSourceAddress/MPO)
+ * The registry also contains the trace name PresentFlipMode (1=A,2=B,3=C); the
+ * two names are deliberately distinct so trace writes cannot overwrite config. */
+ULONG TgGpuQueryPresentFlipCfg(void)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return 2;
+    ULONG v = 0;
+    static WCHAR key_path[] =
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\tegragpurender\\Parameters";
+    static WCHAR value_name_text[] = L"PresentFlipCfg";
+    UNICODE_STRING path, value_name;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE key = NULL;
+    ULONG returned = 0;
+    UCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG) + 8];
+    RtlInitUnicodeString(&path, key_path);
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
+        RtlInitUnicodeString(&value_name, value_name_text);
+        if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                buffer, sizeof(buffer), &returned)) &&
+            returned >= FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)) {
+            v = *(PULONG)((KEY_VALUE_PARTIAL_INFORMATION *)buffer)->Data;
+            /* 39.28: 1=A, 3=C, everything else (0/2/default) = B */
+            if (v == 1) v = 1;
+            else if (v == 3) v = 3;
+            else v = 2;
+        }
+        ZwClose(key);
+    }
+    return v;
+}
+
+void TgGpuRecordValueForce(const char *name, long value)
+{
+    if (!name || KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+    write_named_raw(name, value);
+}
+
 void TgGpuRecordValue(const char *name, long value)
 {
     if (!name || KeGetCurrentIrql() != PASSIVE_LEVEL)

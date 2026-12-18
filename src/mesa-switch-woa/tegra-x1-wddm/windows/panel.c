@@ -1,8 +1,9 @@
-/* SPDX-License-Identifier: MIT */
+﻿/* SPDX-License-Identifier: MIT */
 #include "adapter.h"
 #include "allocation.h"
 #include "../platform/t214_resources.h"
 extern void TgGpuRecordValue(const char *,long);
+extern BOOLEAN TgGpuQueryChildOptimistic(void);
 
 const D3DKMDT_VIDEO_SIGNAL_INFO TgGpuPanelSignal = {
     .VideoStandard = D3DKMDT_VSS_OTHER,
@@ -83,6 +84,7 @@ static VOID quiesce_vblank(TG_GPU_ADAPTER *adapter)
 NTSTATUS TgGpuPanelStart(TG_GPU_ADAPTER *adapter)
 {
     PAGED_CODE();
+    TgGpuRecordValue("KmdCanaryPanelStart",3929);
     if (!adapter)
         return STATUS_INVALID_PARAMETER;
     if (adapter->Panel.Dc.owned)
@@ -300,9 +302,19 @@ static NTSTATUS query_children(PVOID context, PDXGK_CHILD_DESCRIPTOR children, U
         return STATUS_INVALID_PARAMETER;
     if (!adapter->Panel.ChildReported)
         return STATUS_DEVICE_NOT_READY;
+    TgGpuRecordValue("KmdCanaryQueryChildren",3929);
     TgGpuRecordValue("QChildRelations",1);
     TgGpuRecordValue("QChildRelationsBytes",(long)bytes);
-    const ULONG count=adapter->Dock.Reported?2:1;
+    TgGpuRecordValue("BootTargetId",(long)adapter->Panel.Boot.TargetId);
+    TgGpuRecordValue("BootAcpiId",(long)adapter->Panel.Boot.AcpiId);
+    /* 39.17: fixed 2 children (s0=t0, s1=t1), matching StartDevice's
+     * *children=2 and the 84-byte OS buffer. t1 stays visible offline as an
+     * Interruptible child; QueryChildStatus reports Connected=0 until online. */
+    const BOOLEAN dock_ready = TgGpuDockOnline(adapter) || TgGpuDockConnected(adapter);
+    const ULONG count=2;
+    TgGpuRecordValue("QChildRelationsCount",(long)count);
+    TgGpuRecordValue("QChildRelationsDock",dock_ready?1:0);
+    TgGpuRecordValue("QChildRelationsCalls",(long)InterlockedCompareExchange(&adapter->Dock.QChildStatusCalls,0,0));
     if (bytes < (count+1) * sizeof(*children))
         return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(children, (count+1) * sizeof(*children));
@@ -314,13 +326,24 @@ static NTSTATUS query_children(PVOID context, PDXGK_CHILD_DESCRIPTOR children, U
     children[0].AcpiUid = adapter->Panel.Boot.AcpiId;
     if(count==2) {
         children[1].ChildDeviceType=TypeVideoOutput;
-        /* Passive AUX polling generates real connection-change indications.
-         * This emulates interruptible HPD; no unassigned AUX IRQ is enabled. */
+        /* 39.17: AlwaysConnected was not the root cause (39.15/39.16 failed
+         * identically). Keep target1 Interruptible; OS queries QueryChildStatus
+         * and gets the truthful Connected value. */
         children[1].ChildCapabilities.HpdAwareness=HpdAwarenessInterruptible;
         children[1].ChildCapabilities.Type.VideoOutput.InterfaceTechnology=D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
         children[1].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness=D3DKMDT_MOA_NONE;
         children[1].ChildUid=adapter->Dock.Target;
         InterlockedExchange(&adapter->Dock.NotifyReady,TRUE);
+    }
+    TgGpuRecordValue("QChildUid1", count==2?(long)children[1].ChildUid:-1);
+    /* 39.13: if relations are reported with target1 already connected, wake the
+     * poll thread so the second connected indication (39.11) is emitted now. */
+    if (count==2 && dock_ready &&
+        !InterlockedCompareExchange(&adapter->Dock.ConnectIndicated,0,0)) {
+        TgGpuRecordValue("QChildRelationsWake",1);
+        KeSetEvent(&adapter->Dock.Wake,IO_NO_INCREMENT,FALSE);
+    } else {
+        TgGpuRecordValue("QChildRelationsWake",0);
     }
     return STATUS_SUCCESS;
 }
@@ -331,20 +354,55 @@ static NTSTATUS query_child_status(PVOID context, PDXGK_CHILD_STATUS status, BOO
     UNREFERENCED_PARAMETER(nondestructive);
     if (!adapter || !status)
         return STATUS_INVALID_PARAMETER;
-    if (!adapter->Panel.ChildReported)
+    LONG calls = InterlockedIncrement(&adapter->Dock.QChildStatusCalls);
+    TgGpuRecordValue("QChildStatusCalls", calls);
+    if (!adapter->Panel.ChildReported) {
+        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_DEVICE_NOT_READY);
         return STATUS_DEVICE_NOT_READY;
-    if (status->ChildUid != adapter->Panel.Boot.TargetId && !TgGpuDockTarget(adapter,status->ChildUid))
+    }
+    if (status->ChildUid != adapter->Panel.Boot.TargetId &&
+        status->ChildUid != adapter->Dock.Target && !TgGpuDockTarget(adapter,status->ChildUid)) {
+        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
-    if (status->Type != StatusConnection)
+    }
+    if (status->Type != StatusConnection) {
+        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_NOT_SUPPORTED);
         return STATUS_NOT_SUPPORTED;
-    /* F9.1: match notify(): the internal panel is reported disconnected while
-     * PanelHidden (external selected), not always connected. */
-    status->HotPlug.Connected = TgGpuDockTarget(adapter,status->ChildUid)?
-        TgGpuDockConnected(adapter):
-        (InterlockedCompareExchange(&adapter->Dock.PanelHidden,0,0)==0);
+    }
+    /* F9.1/39.7: identify the dock target by UID first. Internal panel is
+     * disconnected only while PanelHidden. */
+    BOOLEAN dock_target = (status->ChildUid == adapter->Dock.Target &&
+        adapter->Dock.Target != adapter->Panel.Boot.TargetId) ||
+        TgGpuDockTarget(adapter,status->ChildUid);
+    const BOOLEAN dock_connected = TgGpuDockConnected(adapter);
+    /* 39.13: QChildOptimistic is a read-only config (never in the trace/reset
+     * list, KMD never writes it). Record under a separate trace name. It must
+     * NOT make an early query report Connected=TRUE before EDID: the default
+     * NOT_READY path is the only early response. */
+    BOOLEAN optimistic = TgGpuQueryChildOptimistic();
+    TgGpuRecordValue("QChildOptActive", optimistic ? 1 : 0);
+    TgGpuRecordValue("QChildStatusDockTarget",dock_target?1:0);
+    TgGpuRecordValue("QChildStatusTgDock",dock_connected?1:0);
+    TgGpuRecordValue("QChildStatusPanelHidden",InterlockedCompareExchange(&adapter->Dock.PanelHidden,0,0)?1:0);
     TgGpuRecordValue("QChildStatus",1);
     TgGpuRecordValue("QChildStatusUid",(long)status->ChildUid);
     TgGpuRecordValue("QChildStatusType",(long)status->Type);
+    if (dock_target) {
+        /* 39.17 B4: Interruptible target1 must return SUCCESS + truthful
+         * Connected (1 online incl. HPD-independent fallback, 0 when no dock).
+         * Never NOT_READY here; QChildStatusEarly records the early case. */
+        TgGpuRecordValue("QChildStatusEarly", dock_connected ? 0 : 1);
+        status->HotPlug.Connected = dock_connected;
+    } else if (status->ChildUid == adapter->Panel.Boot.TargetId) {
+        TgGpuRecordValue("QChildStatusEarly",0);
+        status->HotPlug.Connected =
+            InterlockedCompareExchange(&adapter->Dock.PanelHidden,0,0)==0;
+    } else {
+        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_INVALID_PARAMETER);
+        return STATUS_INVALID_PARAMETER;
+    }
+    TgGpuRecordValue("QChildStatusConnected",status->HotPlug.Connected?1:0);
+    TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 

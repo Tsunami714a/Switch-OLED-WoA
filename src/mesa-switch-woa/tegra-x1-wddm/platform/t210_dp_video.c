@@ -122,8 +122,11 @@ enum tg_dp_video_result tg_dp_video_start(struct tg_dp_video *v,const struct tg_
 }
 static enum tg_dp_video_result queue(struct tg_dp_video *v,uint64_t address,unsigned pitch,bool visible,bool restore)
 {
+    /* 39.25: DWM's primary can be 256-byte aligned but not 4K aligned
+     * (e.g. 0xE91A0C00). The GPU scanout base only needs 256-byte alignment;
+     * keep the bounds/pitch checks. */
     if(!v||!v->ready||!v->mode||pitch<v->mode->width*4||pitch>65535||pitch%4||
-       (address&4095)||address<0x80000000ull||address>0x100000000ull-(uint64_t)pitch*v->mode->height)return TG_DP_VIDEO_INVALID;
+       (address&255)||address<0x80000000ull||address>0x100000000ull-(uint64_t)pitch*v->mode->height)return TG_DP_VIDEO_INVALID;
     uint32_t pending;if(!rd(v,false,0x41,&pending))return v->error;
     if(!restore&&(pending&2))return TG_DP_VIDEO_BUSY;
     const struct tg_dp_mode *m=v->mode;

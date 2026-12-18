@@ -247,3 +247,107 @@
 - KMD F13 门控：switchbattery 现在保证 `DpAltUp=1` 且 backoff 期间每 500ms 刷新；KMD 侧仍需 `DockHpd=1` + fresh DpUp；若 `DockDpUp` 仍 0，优先查 KMD 回调注册/`DockDpEpoch`，而不是 switchbattery 的 DpUp 值。
 - `HubResend` 保持默认 0；本任务未把 HubOn 作为 Hub 枚举修复；若后续需要测试重发，用 `HubResend=1`，并在 HPD/Ready 条件下验证。
 - `tegra210i2c` 的 `TegraI2cBusClear` 现有代码（`build/i2c-drv/tegra210i2c.c:167-179,255,263`）未改；若 A/B 指向控制器，需另立 i2c 任务。
+
+---
+
+## 8. 1.0.0.29 / 1.0.0.30 与 swbatt v6 / v7 评估（2026-12-18，fix-sb-swatt）
+
+- 基线：SB **1.0.0.29**（`CE7E70D4…`）+ swbatt **v6**（`F09CC217…`）已在机验证；本任务只做 SB **1.0.0.30**（B8/B9）与 swbatt v7 评估。
+- 约束：**未改 KMD、未部署、未重启、未改卡/系统、未 push**；只改 switchbattery/swbatt 源码、build、patches、notes。KMD 39.17 由另一 agent 并行处理，本任务不改 KMD，也不让 KMD 等待逻辑依赖 SB 改动。
+
+### 8.1 1.0.0.29 / swbatt v6 的已验证事实与保留项
+
+- **SB 1.0.0.29**：`build/switchbatt-29-pkg/switchbattery.sys` = 62,368 B，SHA-256 `CE7E70D4CDA27C48844852A271344D39CC8337A4886AC3245F6D928853E84900`；源码 `build/switchbatt-29-pkg/switchbattery.c`（78,434 B，`FF2271A2…`）、`bm92_dock.h`（16,524 B，`CC058D50…`）。
+- **swbatt v6**：`build/swbatt-v6/swbatt_f.sys` = 38,816 B，SHA-256 `F09CC2179870C6137CA190E4101D18D4E9C87CF0B3597ACA2353DA03A9074432`；源码 `build/swbatt-v6/swbatt.c`（84,565 B，`902770C0…`，= `build/swbatt-noi2c1/swbatt.c`）。
+- 上机验证（KMD 39.10/39.11，T3，2026-12-18）：`I2C_C000_Timeouts=34928` 12 s 不增；`GaugeTick` 前进；`LastGaugeError=LastChargerError=0`；`Cap=99/100`；`PdFailures=0`；`DockPhase=10`、`DockConfigured=1`、`DpAltUp=1`、`UsbcState=2`。**I2C1 已恢复，SB29 + v6 不回滚**。
+- 因果仍不确凿（H2 最可能，H3/H5 未排除）：需多次冷启动观察 `I2C_C000_Timeouts` 不增；不要为验证而回滚 v5/28。
+- swbatt v6 的副作用（**预期假象**）：gauge/TMP451/ALC5639 全部失效；风扇恒 100%（`swbatt.c:1866-1871`）；软件过温关机失效（`swbatt.c:1936`，`soc_dC=-1` 达不到 85 ℃）；耳机切换失效；`UsbStart` 不再为 OTG 供电（由 SB 的 BQ OTG 承担）。`bat.txt` 的 `gauge=FAIL`、`input=FFFFFFFF`、`fan=100`、`soc_dC=-1`、`pcb_C=-1` **不再能作为 I2C1 故障证据**。
+- 回滚保留：SB 29 `build/switchbatt-29-pkg/switchbattery.sys`（`CE7E70D4…`）；swbatt v6 `build/swbatt-v6/swbatt_f.sys`（`F09CC217…`）；swbatt v5 `build/swbatt-noi2c1/swbatt_f.sys`（40,864 B，`EDD739D994D214B8DDB0D00A48D536E58D5BCA49742E7C21AC136C3D1C66883D`）。
+- 补记 patch（上轮未生成）：`patches/switchbattery-1.0.0.29.patch`（28→29，包括 `bm92_dock.h` 的 `adopt_inherited`）、`patches/swbatt-v6.patch`（v5→v6，W1）。publish 快照同步：`src/switchbattery`=1.0.0.30，`src/swbatt`=v6。
+
+### 8.2 1.0.0.30 改动（B8 + B9）
+
+**B8：PD 退避期间 DpUp 不再粘滞**（审计 `audit-os-enum-audit-20261218.md` §4 B8）
+
+- 根因：`SwBatDockPoll` 在 `!SwBatPdUsable` 的退避分支里，只要 `Dock.configured` 就每 500 ms 调 `SwBatDpSetUp(TRUE)`（旧 1020-1027）；`SwBatUsbcPoll` 的退避分支也重发 `TRUE`（旧 1222-1226）。PD I2C 挂住时状态机冻结，拔掉底座后 `DpUp` 仍被无限刷新；KMD 的 7 s 新鲜度检查永远满足，最坏 30 s（或 I2C 一直坏则无限）仍报在线。
+- 改法：
+  - `SWBAT_DEVICE` 新增 `LastPdOkTick`（ms，`switchbattery.c:215`）；`SwBatPdNoteOk` 中记录 `Now` 并 trace `LastPdOkTickLo`（`:638-640`）；`SwBatUsbcStart` 每次启动清零（`:1435`）。
+  - 新增 `PD_UP_FRESH_MS 10000u`（`:172`）与 `SwBatPdUpFresh(Dev, Now)`（`:626-630`）：`LastPdOkTick != 0 && Now >= LastPdOkTick && Now - LastPdOkTick < 10000`（严格小于 10 s；到 10 s 的下一个 500 ms poll 即过期）。
+  - `SwBatDockPoll` 退避分支（`:1036-1049`）：仅当 `Dock.configured && SwBatPdUpFresh` 才 `SwBatDpSetUp(TRUE, Dock.dp_status)`；否则若 `DpUp` 仍为真，trace `DpUpStale=1` 并 `SwBatDpSetUp(FALSE, 0)`。
+  - `SwBatUsbcPoll` 退避分支（`:1244-1256`）：同一 10 s 规则（Host/DP Alt 路径）。
+  - 启动 trace：`PdUpFreshMs=10000`、`DpUpStale=0`（`:1454-1455`）；`DpUpStale=1` 表示发生过“PD 读已超过 10 s 未成功而停止续命”。trace 是粘滞值，属事件标记。
+- 保留：S1–S5、`PdPoll`/`PdReset`（默认 1/0）、`AdoptInheritedDp`（默认 1）、`HubResend`（默认 0）、`AdoptInheritedDp` 路径、Dock 状态机、`DpUp` 重发（健康时仍每 500 ms 重发）、`SwBatPdNoteOk` 清错误/退避逻辑。
+- 行为变化（预期）：
+  - PD 正常时：插拔底座仍由 `SwBatUsbcPoll` 的 GoneStreak/角色状态机清除 `DpUp`，健康 I2C 下拔底座约 1 s 内 `DpAltUp` 变 0；不依赖 10 s 路径。
+  - PD 退避时：从“最后一次成功 PD 读”起，到 10 s 后的首个 500 ms poll（即 10.0–10.5 s 内）`DpUp` 变 0；之后不再刷新。KMD 仍可通过 AUX HPD / EDID 识别真实底座；KMD 的 gate（`dock.c` F13.4 当前 `gate = up || DockHpd || !HpdProbed || reprobe`）本就不只依赖 DpUp。**KMD 39.17 的 B1 应按“新鲜 DpUp / 锁存 AUX HPD / EDID”多证据判定，不要要求 SB 在 I2C 挂住时仍保持 DpUp 常新**。
+
+**B9：版本号**
+
+- `DriverEntry` 的 `DriverVersion` trace 由 28 改为 **30**（`:1991`）；`switchbattery.inf` 的 `DriverVer = 12/18/2026,1.0.0.30`（与包版本一致）。
+
+### 8.3 SB 1.0.0.30 构建、产物与校验
+
+| 文件 | 大小 | SHA-256 |
+|---|---:|---|
+| `build/switchbatt-30-pkg/switchbattery.sys` | 62,880 | `80756ABB24EA4C48125B55E8CCC8FB413130D225715722E8B29CA705B97ACFE2` |
+| `build/switchbatt-30-pkg/switchbattery.cat` | 2,455 | `BF77FDD1FE8EAC4FF5968EA30C17E3BFF420740D81AFCA386D2E0C143EE6A529` |
+| `build/switchbatt-30-pkg/switchbattery.inf` | 1,184 | `DA07EACABC239D63DC6F64FBC69DFD6E7E450676FBA57E6CBDD8DAEF6F76D809` |
+| `build/switchbatt-30-pkg/switchbattery.c` | 79,960 | `5DD984E4E2969A1C4C628C80B707039BF61142B0B856E38008CA193A4177BB93` |
+| `build/switchbatt-30-pkg/bm92_dock.h`（未变） | 16,524 | `CC058D50B5F218C669BBC84AD9B5BCFEF56136636764485FF23A83533E9D5B23` |
+| `patches/switchbattery-1.0.0.29.patch`（28→29） | 9,383 | `51E4698CED9BE2E106D0F4EA2039FCE5FFD586656B23FF10915E2AC4FF34D927` |
+| `patches/switchbattery-1.0.0.30.patch`（29→30） | 4,757 | `E859FAF1B078DAA491D38DD11CF5BCF27712BE667D722317C4BFF03C6CB2A4E5` |
+
+- 构建：`build/patch-sb30.py`（从 `switchbatt-29-pkg` 生成 `switchbatt-30-pkg`，29-pkg 保持不动）+ `build/build-sb30.ps1`；工具链/参数与 29 相同（`clang-cl` + WDK 10.0.26100.0/KMDF 1.15 + `lld-link /driver /machine:arm64` + `signtool wide.pfx` + Inf2Cat 10_VB_ARM64）。编译 0 error/0 warning（`/W0`，无输出）；Inf2Cat Errors/Warnings None；签名成功（测试根不受信任属预期）。
+- 单元测试：`build/switchbatt-test/test-bm92-dock.exe` → **`ALL BM92 DOCK TESTS PASSED`**。
+- Patch 校验（临时目录）：`switchbattery-1.0.0.30.patch` 反向 apply 到 30 源码后精确等于 29（c/h hash 均匹配）；`switchbattery-1.0.0.29.patch` 正向 apply 到 28 基线（`switchbatt-test/switchbattery.c` = 28 + `sb27-base/bm92_dock.h` = 28）后精确等于 29（c/h hash 均匹配）。在 publish 快照内实测完整链路：30 → 反向 30 → 29（hash 匹配）→ 反向 29 → 28（与 HEAD 逐行一致）→ 正向 29 → 正向 30 → 30（hash 匹配）；`git apply --check --reverse` 对 30 与 swbatt-v6 均通过。
+- `build/switchbatt-test/` 版本副本：`switchbattery-1.0.0.29.c`、`switchbattery-1.0.0.29-CE7E70D4.sys`、`bm92_dock-1.0.0.29.h`、`switchbattery-1.0.0.30.c`、`switchbattery-1.0.0.30-80756ABB.sys`、`bm92_dock-1.0.0.30.h`。`publish/patches/` 副本按既有约定为 CRLF（与 27/28 一致），其字节 hash 与根 `patches/` 的 LF 版本不同；上表为根 `patches/` 的 hash。
+- 未上机：以上为源码/编译/静态/单元/patch 校验结果；**未部署、未重启**。
+
+### 8.4 下个 boot 判读（SB 1.0.0.30）
+
+**版本/健康**
+
+- `HKLM\SYSTEM\CurrentControlSet\Services\switchbattery\Parameters`：`DriverVersion=30`（`0x1e`）；`PdUpFreshMs=10000`（`0x2710`）；`DpUpStale=0`；`LastPdOkTickLo` 随 PD 成功读前进；`PdFailures=0`、`PdI2cError=0`、`LastGaugeError=0`、`LastChargerError=0`、`Cap=99/100`。
+- `tegra210i2c`：`I2C_C000_Timeouts` 稳定不增；`LastErrorAddr` 不再轮换 0x18/0x36/0x6B。
+
+**DpUp / 拔底座（核心）**
+
+- 健康 I2C（默认）：插底座 → `DpAltUp=1`、`DockConfigured=1`、`DockPhase=10`；拔底座 → `UsbcStatus1` 的 INSERT 清除、`UsbcState` 变化，约 1 s 内 `DpAltUp=0`、`DpUpStale` 保持 0。
+- PD 退避场景（I2C 坏）：`PdFailures` 增、`PdI2cError=0xC00000B5`；从最后一次成功 PD 读起，**10 s 后的首个 poll（10.0–10.5 s）** `DpUpStale=1` 且 `DpAltUp=0`；之后 `DockPdBackoff=1` 持续但不再把 `DpUp` 刷新为 1。若之后恢复读成功，`LastPdOkTickLo` 更新，下一 poll 重新按 `Dock.configured` 恢复 `DpUp=1`。
+- KMD 侧：`DockDpUp` 在 healthy 时仍应 =1；拔底座后应随回调变 0；KMD gate 使用锁存 HPD / EDID 时，不应因 SB 的 10 s 过期而误判真实底座离线（原 F13.4 已用 `DockHpd`）。KMD 39.17 B1 的多证据判定与 SB30 兼容；**不要让 KMD 等待逻辑依赖 SB 的 DpUp 常新**。
+
+**swbatt（未改，仍 v6）**
+
+- `bat.txt` 预期：`gauge=FAIL`、`input=FFFFFFFF`、`soc_dC=-1`、`pcb_C=-1`、`fan=100`；`fan=100` 是读不到温度时的 fail-safe，**不代表 I2C1 更进一步变坏**。
+- 过温/耳机：仍无软件保护（依赖未知的硬件 SOC_THERM）；耳机切换仍失效；`UsbStart` 仍不为 OTG 供电。若观察到 `fan` 不是 100 或 `gauge=ok`，反而说明 swbatt 仍在直接访问 I2C1（异常，需排查是否加载了旧版）。
+
+### 8.5 swbatt v7 评估：**暂不建议改**（保留 v6）
+
+**结论**：本轮不构建 v7，不改 swbatt。原因不是“没时间”，而是当前 ACPI/UEFI 下没有**不碰 I2C1 控制器**且可验证的 SoC 温度来源；强行实现会把 I2C1 稳定性重新置于风险中，收益小于风险。
+
+**事实依据**
+
+1. **当前 UEFI v4 DSDT 没有 TMP451 的 SPB 连接**：`build/dock-kit-20261217/source/Dsdt.v4.asl` 中 I2C1 只给 `BAT0` 暴露 `0x36`（gauge）、`0x6B`（charger）、`0x18`（BM92T）三个 `I2cSerialBusV2`；`AUD0` 在 v4 里也去掉了 codec 0x1C 连接；没有 `FAN0`/`SWOA0401`/`CPUC` 节点。当前部署 UEFI 为 v4（`notes/dock-status-for-gemini-20261217.md`），故：
+   - SB 的 SPB target 只能打开 `0x36/0x6B/0x18`；`SwBatOpenTarget` 用 `\Device\RESOURCE_HUB\<id>`，目标地址在 ACPI 连接里固定，不能改地址访问 0x4C；
+   - SB 目前没有自定义 IOCTL（只处理 battc IOCTL），也没有 TMP451 目标；仅加 SB IOCTL 仍读不到 TMP451；
+   - swbatt 无 ACPI 连接，无法自己用 SPB 打开 0x4C；直接 MMIO 操作 I2C1 正是 v5 的 H2 嫌疑，v6 已去掉，不能回退。
+2. **直接 I2C1 控制器访问不可接受**：v5→v6 后 I2C1 恢复（`Timeouts` 稳定、gauge/charger 错误=0），H2（swbatt 抢占控制器）是最高可能因果；v7 若重新引入任何直接访问，等于回滚本轮最重要的修复。
+3. **SOC_THERM MMIO 不是现成低风险方案**：`SOC_THERM_BASE=0x700E2000`，但需要 CAR 时钟、TSENSOR 校准（fuse）和寄存器定义；本仓库只有 hekate 的基址定义，没有 L4T 驱动/寄存器文档，UEFI 是否配置 `THERMTRIP` 也未知（审计 §11 不确定项 8）。在未上机验证前写 MMIO 读温度风险高（可能读错误值触发误关机，或访问未时钟化模块）。
+4. **风扇本身是 PWM，不是 I2C1**：`SetFan` 写 `0x7000A000`；v6 在温度读失败时已 fail-safe 到 **100%**（`swbatt.c:1868-1871`），当前过温风险主要由“风扇常转”+（未知的）硬件 THERMTRIP 承担；软件关机缺失是已知取舍（审计 §10）。
+5. **电池温度不能替代 SoC 温度**：MAX17050 的 `Temp` 是电池包温度，且 SB 现在能读；但高负载时 SoC 可远高于电池温度，用电池温度降风扇会降低散热安全裕度；用 SB trace 传电池温度给 swbatt 做关机也不是 SoC 过温保护。**不建议**用它替代 TMP451。
+
+**后续可行方案（需要 ACPI/UEFI 改动，另立任务；本次不执行）**
+
+1. **DSDT**：在 `Dsdt.v4.asl`（以及/或 rail/OLED DSDT）把 TMP451 暴露为 SPB 客户端：优先在 `BAT0._CRS` 增加第 4 个 `I2cSerialBusV2 (0x004C, ControllerInitiated, 100000, AddressingMode7Bit, "\\_SB.I2C1", 0x00, ResourceConsumer, , Shared, )`；或恢复 `FAN0`/`SWOA0401`（0x4C 连接）并让 SB 以第 4 连接打开。注意原 stock DSDT 里 0x4C 是 `Shared`（FAN0/CPUC 共用），不要设 `Exclusive`。
+2. **SB 1.0.1.0（或 1.0.0.31）**：`PrepareHardware` 取第 4 个连接 `TempId`，`SwBatOpenTarget` 打开；在 10 s 电池 timer（不要 500 ms）读 TMP451 remote（0x01/0x10）与 local（0x00）；trace `SocTempDeciC`/`PcbTempC`/`SocTempTickLo`；在 SB 内实现过温关机（如 `socDeciC >= 850` 连续 3 次 → `ZwInitiatePowerAction`）；可选提供只读 IOCTL / 设备接口给 swbatt/用户态。
+3. **swbatt v7**：保持 `Transfer`/`PdRead`/`PdReadBytes` 全部 I2C1-off；从 SB IOCTL（或 SB 写的 `SocTempDeciC`+tick，带新鲜度检查）取温度；恢复 `FanForTemp` 曲线与软件过温关机；读失败时继续 fail-safe 100% 风扇。不要直接碰 I2C1 控制器。
+4. **验证/回滚**：改 DSDT 后需重建/刷 UEFI（本次范围外；当前 UEFI v4 备份 `build/ucefi/TEGRA210_EFI-baseline.fd`，`98A1E6CD…`）；新 TMP451 SPB 客户端会与 gauge/charger/BM92T 共享 I2C1，需多次冷启动确认 `I2C_C000_Timeouts` 不增；任何异常回滚到 v6 + 原 UEFI。耳机切换（ALC5639 0x1C）同样需要 ACPI 连接，优先级低于过温；可后续再加。
+
+**风险摘要**：DSDT/UEFI 改动与刷机风险 > 当前 v6 的“风扇 100% + 软件过温失效”风险；在 KMD 39.17 调试期间不应同时引入 I2C1 新客户端和 UEFI 变更。故 **v7 暂不建议改**；待 KMD 稳定、UEFI 变更窗口可用时，再按上述 1→4 执行。
+
+### 8.6 本任务改动文件与边界
+
+- 源码/构建：`build/patch-sb30.py`、`build/build-sb30.ps1`、`build/gen-patch-sb30.py`、`build/gen-patch-swbatt-v6.py`、`build/switchbatt-30-pkg/`（新产物；`switchbatt-29-pkg` 未改）。
+- patches：`patches/switchbattery-1.0.0.29.patch`、`patches/switchbattery-1.0.0.30.patch`、`patches/swbatt-v6.patch`；并同步 `publish/patches/`。
+- publish 快照：`src/switchbattery/switchbattery.c`、`src/switchbattery/bm92_dock.h`（= 1.0.0.30）、`src/swbatt/swbatt.c`（= v6）、`notes/fix-switchbattery.md`、`DRIVER_SOURCES.md`；**未 commit/push**。
+- 未改：KMD 任何文件、UEFI/DSDT、注册表、卡、系统、部署脚本；未部署/未重启/未改卡/未 push。

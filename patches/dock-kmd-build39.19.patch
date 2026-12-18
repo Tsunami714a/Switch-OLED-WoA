@@ -1,0 +1,2768 @@
+diff --git a/tegra-x1-wddm/windows/adapter.c b/tegra-x1-wddm/windows/adapter.c
+index 73c9ffc41cc..c7feb64c198 100644
+--- a/tegra-x1-wddm/windows/adapter.c
++++ b/tegra-x1-wddm/windows/adapter.c
+@@ -1,4 +1,4 @@
+-/* SPDX-License-Identifier: MIT
++﻿/* SPDX-License-Identifier: MIT
+  * WDDM lifecycle follows Microsoft's render/compute-only samples and WDK.
+  * Retain the POST display/power policy. Resource-only StartDevice performs no
+  * GPU MMIO; the explicit hardware hookup delegates GPU ownership to hardware.c.
+@@ -9,6 +9,8 @@
+ #include "query.h"
+ #include "submit_ddi.h"
+ #define TAG 0x44674754u
++extern void TgGpuRecordValue(const char *,long);
++extern void TgGpuResetTripwires(void);
+ 
+ /* Symbol for offline kernel dumps. Add/Remove own the pointer's lifetime. */
+ TG_GPU_ADAPTER *volatile g_TgGpuAdapterForDump;
+@@ -110,6 +112,7 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
+ {
+     TG_GPU_ADAPTER *a=context;NTSTATUS status,cleanup;
+     PAGED_CODE();
++    TgGpuRecordValue("KmdCanaryDdiStart",3919);
+     ULONG bytes=TgGpuDxgkInterfaceBytes(dxgk);
+     if(!a || !start || !sources || !children || !bytes ||
+        !dxgk->DxgkCbGetDeviceInformation || !dxgk->DxgkCbMapMemory || !dxgk->DxgkCbUnmapMemory ||
+@@ -118,6 +121,12 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
+     if(a->State!=TgGpuAdapterAdded || a->EngineReady || a->QueueReady || a->Hardware.Engine ||
+        a->Worker.Thread || a->Dock.Thread || a->Platform.Bridge || a->Platform.Resources ||
+        a->Tables.Memory.Handle || mapped(a))return STATUS_INVALID_DEVICE_STATE;
++    /* build39.3: reset here too. This function is reached both by the render
++     * start_device wrapper and by any caller that invokes the registered base
++     * StartDevice directly. */
++    TgGpuResetTripwires();
++    TgGpuRecordValue("KmdCanaryDdiAfterReset",3919);
++    TgGpuDockTraceReset(a);
+     *sources=*children=0; /* Render only; retain the existing POST display. */
+     a->State=TgGpuAdapterStarting;
+     TgGpuCopyDxgkInterface(&a->Engine.Dxgk,dxgk,bytes);
+@@ -141,6 +150,19 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
+      */
+     a->Engine.AdapterLuid=start->AdapterLuid;a->Engine.AdapterIdentityReady=TRUE;
+     a->State=TgGpuAdapterReady;
++    /* Build39.3: advertise the dock child from the base StartDevice too, so
++     * the first QueryChildRelations already gets *children=2. The render
++     * wrapper repeats this with the final Boot.TargetId. */
++    TgGpuRecordValue("KmdCanaryDdiDockAvail",a->Resources.DockAvailable?1:0);
++    TgGpuRecordValue("KmdCanaryDdiBoard",(long)a->Resources.DockBoard);
++    /* 39.17: expose 2 sources (s0=internal, s1=external) and fixed 2 children
++     * from the base StartDevice too, matching the wrapper. */
++    a->Dock.Target=a->Panel.Boot.TargetId==0?1:0;
++    a->Dock.Reported=TRUE;
++    *sources=2;
++    *children=2;
++    TgGpuRecordValue("SourceCount",2);
++    TgGpuRecordValue("KmdCanaryDdiChildren",(long)*children);
+     return STATUS_SUCCESS;
+ fail:
+     cleanup=TgGpuDdiStopDevice(a);
+diff --git a/tegra-x1-wddm/windows/allocation.c b/tegra-x1-wddm/windows/allocation.c
+index 36f1d0016dd..a94d24d3149 100644
+--- a/tegra-x1-wddm/windows/allocation.c
++++ b/tegra-x1-wddm/windows/allocation.c
+@@ -591,7 +591,8 @@ NTSTATUS APIENTRY TgGpuDdiGetStandardAllocationDriverData(HANDLE context,
+     if (!primary && !shadow)
+         return STATUS_NOT_SUPPORTED;
+     if ((primary && (!args->pCreateSharedPrimarySurfaceData ||
+-                     args->pCreateSharedPrimarySurfaceData->VidPnSourceId != 0)) ||
++                     (args->pCreateSharedPrimarySurfaceData->VidPnSourceId != 0 &&
++                      args->pCreateSharedPrimarySurfaceData->VidPnSourceId != 1))) ||
+         (shadow && !args->pCreateShadowSurfaceData))
+         return STATUS_INVALID_PARAMETER;
+     const UINT width = primary ? args->pCreateSharedPrimarySurfaceData->Width : args->pCreateShadowSurfaceData->Width;
+diff --git a/tegra-x1-wddm/windows/dock.c b/tegra-x1-wddm/windows/dock.c
+index 8fd8aab0ace..19dd0a2b95b 100644
+--- a/tegra-x1-wddm/windows/dock.c
++++ b/tegra-x1-wddm/windows/dock.c
+@@ -7,6 +7,8 @@
+ #include "adapter.h"
+ #include "dispatch_wait.h"
+ 
++extern void TgGpuRecordValue(const char *,long);
++
+ static NTSTATUS lock(KMUTEX *gate){return TgGpuWaitForGate(gate,NULL);}
+ static VOID unlock(KMUTEX *gate){KeReleaseMutex(gate,FALSE);}
+ static uint64_t now_us(void *p){UNREFERENCED_PARAMETER(p);return KeQueryInterruptTime()/10;}
+@@ -21,14 +23,53 @@ static bool cancelled(void *p)
+ static BOOLEAN owned(const TG_GPU_DOCK *d)
+ {return d->Request||d->ClaimUncertain||d->Token||d->Clock.owned||d->Aux.owned||d->Sor.owned||d->Link.owned||d->Video.owned;}
+ 
++/* AUDIT2 build39.4: poll_port runs every ~250 ms; write a trace value only
++ * when it changes. A sentinel cache is cleared on boot/reset so the first
++ * observation always reaches the registry (canaries/tripwires stay visible). */
++enum {
++    TR_DockFiles, TR_DockBatteryStatus, TR_DockDpUp, TR_DockDpFlags, TR_DockDpEpoch,
++    TR_DockHpd, TR_DockAuxReady, TR_DockConnected, TR_DockModes, TR_DockLinkTrained,
++    TR_DockSelected, TR_DockNotified, TR_DockLinkStep, TR_DockLastStatus,
++    TR_DockHpdGate, TR_DockHpdProbed, TR_DockFlagsGate, TR_DockNotifyAttempt,
++    TR_DockNotifyReady, TR_DockKmdEpoch, TR_DockBatteryValid, TR_DockBatteryLanes,
++    TR_DockProvider, TR_DockCallbackMode, TR_DockInvalidHpdPoll,
++    TR_CanaryPoll, TR_CanaryNotify, TR_CanaryReqCb, TR_CanaryReqIoctl, TR_CanarySetTarget,
++    TR_DockPollCount, TR_DockGateFails, TR_DockPollStage, TR_DockReqPendingOp,
++    TR_DockReqPendingAddr, TR_DockReqPendingMs, TR_DockRetireStatus, TR_DockRetireFails,
++    TR_DockDpCbCount, TR_DockDpCbLastUp, TR_DockDpCbAgeMs, TR_DockGate, TR_DockHpdLatched,
++    TR_Count
++};
++static VOID trace_change(TG_GPU_DOCK *d, ULONG slot, const char *name, LONG value)
++{
++    if (!d || slot >= TR_Count || slot >= RTL_NUMBER_OF(d->TraceCache))
++        return;
++    if (InterlockedCompareExchange(&d->TraceCache[slot], value, value) == value)
++        return;
++    InterlockedExchange(&d->TraceCache[slot], value);
++    TgGpuRecordValue(name, value);
++}
++void TgGpuDockTraceReset(TG_GPU_ADAPTER *a)
++{
++    TG_GPU_DOCK *d = &a->Dock;
++    for (ULONG i = 0; i < RTL_NUMBER_OF(d->TraceCache); ++i)
++        d->TraceCache[i] = 0x7fffffff;
++}
++
+ VOID TgGpuDockInitialize(TG_GPU_ADAPTER *a)
+ {
+     TG_GPU_DOCK *d=&a->Dock;
++    TgGpuRecordValue("KmdCanaryDockInit",3919);
+     KeInitializeMutex(&d->Gate,0);KeInitializeMutex(&d->LifeGate,0);
+     KeInitializeSpinLock(&d->CacheLock);KeInitializeSpinLock(&d->DpLock);
+     KeInitializeEvent(&d->Wake,SynchronizationEvent,FALSE);
+     d->Adapter=a;d->Stopping=TRUE;d->Initialized=TRUE;d->PanelReported=TRUE;
+     d->RailClaimed=FALSE;d->PanelRestorePending=FALSE;
++    d->DockHpd=0;d->HpdProbed=0;
++    d->ConnectIndicated=FALSE;d->ChildIndicatedCount=0;d->QChildStatusCalls=0;d->ActiveSource=0;d->VisSource0=TRUE;d->VisSource1=TRUE;d->DockFlipCalls=0;d->EnumSawTarget1=d->EnumSawExternal=d->EnumPathsMax=d->EnumCount=0;d->IsSupExtCount=d->IsSupExtResult1=0;d->ValidateSeen=d->CommitSeen=d->SetTimingsSeen=d->SetTargetSeen=0;d->ValidateResultLast=0;
++    d->HpdProbeTime=0;d->HpdReprobeInterval=50000000ULL;
++    d->DpCbCount=0;d->DpCbLastUp=0;d->DpCbTime=0;d->ReqStartTime=0;
++    d->RetireFails=0;d->GateFails=0;
++    TgGpuDockTraceReset(a);
+ }
+ 
+ /* Consume a terminal result before any subsequent request. Cancellation and
+@@ -83,25 +124,56 @@ static NTSTATUS request(TG_GPU_DOCK *d,PFILE_OBJECT file,ULONG ioctl,const VOID
+     if(d->Request)return STATUS_DEVICE_BUSY;
+     if(cancelled(d))return STATUS_CANCELLED;
+     if(d->CallbackMode&&ioctl==TG_DOCK_STATUS_IOCTL) {
++        trace_change(d,TR_CanaryReqCb,"KmdCanaryReqCb",3919);
+         KIRQL irql;LONG up;ULONG status,epoch;
+         ULONGLONG time,now=KeQueryInterruptTime();
+         KeAcquireSpinLock(&d->DpLock,&irql);
+         up=d->DpUp;status=d->DpStatus;epoch=d->DpEpoch;time=d->DpTime;
+-        if(up&&d->FailedEpoch&&(!d->DpRetryTime||now-d->DpRetryTime>=30000000ULL)) {
++        ULONG failures=d->LinkFailures;
++        ULONGLONG retry=30000000ULL;
++        if(failures) {
++            ULONG shift=failures<4?failures:3;
++            retry=30000000ULL<<shift;
++            if(retry>300000000ULL)retry=300000000ULL;
++        }
++        /* 39.10 K1/K2: retry a failed epoch on latched HPD or a low-rate
++         * re-probe, not only on DpUp (which depends on this very reply). */
++        BOOLEAN reprobe=d->HpdProbed&&!d->DockHpd&&
++            (!d->HpdProbeTime||now-d->HpdProbeTime>=d->HpdReprobeInterval);
++        if(d->FailedEpoch&&(up||d->DockHpd||reprobe)&&
++           (!d->DpRetryTime||now-d->DpRetryTime>=retry)) {
+             epoch=++d->DpEpoch;d->DpRetryTime=now;
+         }
+         KeReleaseSpinLock(&d->DpLock,irql);
+         if(!up||!time||now<time||now-time>70000000ULL)up=0;
+         TG_DOCK_STATUS b={0};
+-        b.Version=1;b.Flags=up?3:0;b.Board=d->Adapter->Resources.DockBoard;
++        /* F13.1: DpUp depends on switchbattery's DP Alt-up, which in turn needs
++         * the KMD DP rail/open_port. Gating Flags=3 on DpUp deadlocked both
++         * sides. Gate on real dock evidence instead: latched HPD, connected/
++         * discovered dock, or the one-time boot probe. The probe is bounded by
++         * HpdProbed; after a low HPD, only the existing AUX is polled until an
++         * edge re-enables Flags=3. */
++        /* F13.4: do not include Connected (it stayed true after discovery and
++         * made the gate always true). Real HPD latch, first probe and
++         * switchbattery DpUp are the only reasons to open the DP path;
++         * handheld after the first low-HPD probe keeps Flags=0. */
++        BOOLEAN gate=up||d->DockHpd||!d->HpdProbed||reprobe;
++        b.Version=1;b.Flags=gate?3:0;b.Board=d->Adapter->Resources.DockBoard;
+         b.Epoch=epoch?epoch:1;b.Lanes=2;b.DpStatus=status;
++        trace_change(d,TR_DockHpdGate,"DockHpdGate",d->DockHpd?1:0);
++        trace_change(d,TR_DockHpdProbed,"DockHpdProbed",d->HpdProbed?1:0);
++        trace_change(d,TR_DockFlagsGate,"DockFlagsGate",gate?1:0);
++        trace_change(d,TR_DockGate,"DockGate",gate?1:0);
++        trace_change(d,TR_DockHpdLatched,"DockHpdLatched",d->DockHpd?1:0);
+         d->BatteryReply=b;
+         return STATUS_SUCCESS;
+     }
++    trace_change(d,TR_CanaryReqIoctl,"KmdCanaryReqIoctl",3919);
+     d->RequestIoctl=ioctl;
+     if(ioctl==TG_GPU_IOCTL_PMIC)d->RequestInput=*(const struct tg_gpu_pmic_request *)in;
+     NTSTATUS s=TgDockRequestBegin(file,d->Owner,ioctl,in,bytes,bytes,&d->Request);
+     if(s!=STATUS_SUCCESS)return s;
++    d->ReqStartTime=KeQueryInterruptTime();
+     return complete_request(d,1000);
+ }
+ static NTSTATUS pmic(TG_GPU_DOCK *d,ULONG op,ULONG address,ULONG write,ULONG value)
+@@ -192,6 +264,8 @@ static bool link_drive(void *p,const struct tg_dp_drive *drive,unsigned lanes)
+ static VOID cache_disconnected(TG_GPU_DOCK *d)
+ {
+     d->DisconnectPending=TRUE;
++    d->DesiredMode=0;d->LinkRetryAfter=0;
++    d->ConnectIndicated=FALSE;
+     /* Hot-unplug notifications allow VidMm to retire the old primary. Keep
+      * that connection receipt until the actual window fetch has stopped. */
+     if(d->Video.owned)return;
+@@ -268,6 +342,9 @@ static VOID dp_callback(PVOID context,PVOID up,PVOID status)
+     KeAcquireSpinLock(&d->DpLock,&irql);
+     if(d->DpUp!=(value?1:0)) { d->DpUp=value?1:0;d->DpEpoch++; }
+     d->DpStatus=dp;d->DpTime=now;d->DpRetryTime=0;
++    InterlockedIncrement(&d->DpCbCount);
++    InterlockedExchange(&d->DpCbLastUp,value?1:0);
++    d->DpCbTime=now;
+     KeReleaseSpinLock(&d->DpLock,irql);
+     KeSetEvent(&d->Wake,IO_NO_INCREMENT,FALSE);
+ }
+@@ -325,8 +402,10 @@ static VOID drop_provider(TG_GPU_DOCK *d)
+ static NTSTATUS open_port(TG_GPU_DOCK *d)
+ {
+     NTSTATUS s=STATUS_SUCCESS;
++    TgGpuRecordValue("DockOpenStage",1);
+     if(d->Provider) {
+         s=pmic(d,TG_GPU_PMIC_DP_QUERY,TG_GPU_DP_MAGIC,0,0);
++        TgGpuRecordValue("DockQueryStatus",(long)s);
+         if(!NT_SUCCESS(s)&&(s==STATUS_INVALID_PARAMETER||s==STATUS_NOT_SUPPORTED||
+                             s==STATUS_ACCESS_DENIED)) {
+             /* A provider without the DP-rail ABI (for example SwitchFan
+@@ -341,62 +420,100 @@ static NTSTATUS open_port(TG_GPU_DOCK *d)
+         } else if(!NT_SUCCESS(s)) return s;
+         if(d->Provider) {
+             d->ProviderQueryFailures=0;
++            TgGpuRecordValue("DockQueryAddress",(long)d->Reply.address);
++            TgGpuRecordValue("DockQueryValue",(long)d->Reply.value);
+             const ULONG required=TG_GPU_RAIL_STATE_ACK|TG_GPU_DP_SHARED_IO|TG_GPU_RAIL_STATE_ISOLATED;
+             if((d->Reply.address&required)!=required||(d->Reply.address&TG_GPU_RAIL_STATE_CLAIMED)||
+                (d->Reply.value>>16)!=d->Adapter->Resources.DockBoard)return STATUS_DEVICE_NOT_READY;
+             d->Sequence=d->Reply.write>>16;d->ExpectedToken=(d->Sequence+1)&0xffff;
+             if(!d->ExpectedToken)d->ExpectedToken=1;
+-            s=pmic(d,TG_GPU_PMIC_DP_CLAIM,d->ExpectedToken,1,TG_GPU_DP_ABI);if(s!=STATUS_SUCCESS)return s;
++            TgGpuRecordValue("DockOpenStage",2);
++            s=pmic(d,TG_GPU_PMIC_DP_CLAIM,d->ExpectedToken,1,TG_GPU_DP_ABI);TgGpuRecordValue("DockClaimStatus",(long)s);if(s!=STATUS_SUCCESS)return s;
+             d->RailClaimed=TRUE;
+-            /* Read the actual firmware HPD and DMA handoff, not a board-name guess. */
++            /* Read the actual firmware HPD and DMA handoff. 39.14: HPD is a
++             * monitor power state (sleeping monitors drop HPD) and MUST NOT
++             * fail open_port; read failures/mismatch are traced and skipped. */
++            TgGpuRecordValue("DockOpenStage",3);
+             s=pmic(d,TG_GPU_PMIC_DP_SHARED_READ,0x7000319c,d->Token,0);
+-            if(s!=STATUS_SUCCESS)return s;
+-            if((d->Reply.value&0x45f)!=0x50)return STATUS_DEVICE_CONFIGURATION_ERROR;
++            TgGpuRecordValue("DockHpdRead1",(long)s);TgGpuRecordValue("DockHpdValue",(long)d->Reply.value);
++            if(!NT_SUCCESS(s)) TgGpuRecordValue("DockHpdReadFail",1);
++            else if((d->Reply.value&0x45f)!=0x50) TgGpuRecordValue("DockHpdCheck",1);
++            TgGpuRecordValue("DockOpenStage",4);
+             s=pmic(d,TG_GPU_PMIC_DP_SHARED_READ,0x6000d700,d->Token,0);
+-            if(s!=STATUS_SUCCESS)return s;
+-            if(d->Reply.value&2)return STATUS_DEVICE_CONFIGURATION_ERROR;
++            TgGpuRecordValue("DockHpdRead2",(long)s);
++            if(!NT_SUCCESS(s)) TgGpuRecordValue("DockHpdReadFail",1);
++            else if(d->Reply.value&2) TgGpuRecordValue("DockHpdCheck",1);
+         }
+     }
+-    uint32_t smmu,asid;
+-    if(!physical_read(d,0x70019010,&smmu)||!physical_read(d,0x70019244,&asid))return STATUS_IO_DEVICE_ERROR;
+-    if((smmu&1)&&(asid&0x80000000))return STATUS_DEVICE_CONFIGURATION_ERROR;
++    TgGpuRecordValue("DockOpenStage",5);
++    uint32_t smmu=0,asid=0;
++    {BOOLEAN r1=physical_read(d,0x70019010,&smmu);BOOLEAN r2=physical_read(d,0x70019244,&asid);
++     TgGpuRecordValue("DockSmmuRead",r1?1:0);TgGpuRecordValue("DockSmmuValue",(long)smmu);
++     TgGpuRecordValue("DockAsidRead",r2?1:0);TgGpuRecordValue("DockAsidValue",(long)asid);
++     /* WinX TegraGpu treats an all-ones SMMU/MC probe as "not readable/no
++      * ownership", not as a hard failure; only a real mapping failure is IO. */
++     if(!r2)return STATUS_IO_DEVICE_ERROR;
++     if(!r1&&smmu!=0xFFFFFFFFUL)return STATUS_IO_DEVICE_ERROR;}
++    if(smmu!=0xFFFFFFFFUL&&(smmu&1)&&(asid&0x80000000))return STATUS_DEVICE_CONFIGURATION_ERROR;
++    TgGpuRecordValue("DockOpenStage",6);
+     if(d->Provider) {
+-        s=pmic(d,TG_GPU_PMIC_DP_ENABLE,0x3c,1,d->Token<<16);if(s!=STATUS_SUCCESS)return s;
++        s=pmic(d,TG_GPU_PMIC_DP_ENABLE,0x3c,1,d->Token<<16);TgGpuRecordValue("DockDpEnable",(long)s);
++        /* 39.14: a sleeping/no-input monitor can make DP_ENABLE time out
++         * (0xB5). DP Alt is already up via DpUp/claim; do not fail open_port
++         * here or target1 can never be exposed / link-trained. */
++        if(s!=STATUS_SUCCESS) TgGpuRecordValue("DockDpEnableIgnored",1);
+     }
++    TgGpuRecordValue("DockOpenStage",7);
+     const struct tg_dock_clock_io clock={d,clock_read,clock_write,now_us,delay_us,cancelled};
+     s=lock(&d->Adapter->Queue.DispatchGate);if(s!=STATUS_SUCCESS)return s;
+     enum tg_dock_clock_result cr=tg_dock_clock_start(&d->Clock,&clock,d->Adapter->Resources.DockBoard);
+-    unlock(&d->Adapter->Queue.DispatchGate);if(cr!=TG_DOCK_CLOCK_OK)return STATUS_IO_DEVICE_ERROR;
++    unlock(&d->Adapter->Queue.DispatchGate);TgGpuRecordValue("DockClockResult",(long)cr);if(cr!=TG_DOCK_CLOCK_OK)return STATUS_IO_DEVICE_ERROR;
++    TgGpuRecordValue("DockOpenStage",8);
+     const struct tg_dpaux_io aux={d,aux_read,aux_write,now_us,delay_us,cancelled};
+-    return tg_dpaux_open(&d->Aux,&aux,d->Adapter->Resources.DockBoard!=TG_DP_ICOSA)==TG_AUX_OK?
+-        STATUS_SUCCESS:STATUS_IO_DEVICE_ERROR;
++    {NTSTATUS as=tg_dpaux_open(&d->Aux,&aux,d->Adapter->Resources.DockBoard!=TG_DP_ICOSA)==TG_AUX_OK?
++        STATUS_SUCCESS:STATUS_IO_DEVICE_ERROR;TgGpuRecordValue("DockAuxResult",(long)as);TgGpuRecordValue("DockOpenStage",(long)(as==STATUS_SUCCESS?9:8));return as;}
+ }
++
+ static NTSTATUS discover(TG_GPU_DOCK *d)
+ {
+     UCHAR edid[TG_DOCK_EDID_BYTES],caps[16];unsigned bytes,mask;
+-    if(tg_dpaux_read(&d->Aux,0,caps,sizeof(caps))!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
+-    if(caps[14]&0x80)if(tg_dpaux_read(&d->Aux,0x2200,caps,sizeof(caps))!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
++    enum tg_dpaux_result r=tg_dpaux_read(&d->Aux,0,caps,sizeof(caps));
++    TgGpuRecordValue("DockCapsResult",(long)r);TgGpuRecordValue("DockCaps0",caps[0]);
++    TgGpuRecordValue("DockCaps1",caps[1]);TgGpuRecordValue("DockCaps2",caps[2]);TgGpuRecordValue("DockCaps14",caps[14]);
++    if(r!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
++    if(caps[14]&0x80){r=tg_dpaux_read(&d->Aux,0x2200,caps,sizeof(caps));TgGpuRecordValue("DockCapsExtResult",(long)r);if(r!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;}
+     unsigned lanes=caps[2]&31,rate=caps[1]>20?20:caps[1];
+     if(caps[0]<0x10||(lanes!=1&&lanes!=2&&lanes!=4)||
+-       (caps[1]!=6&&caps[1]!=10&&caps[1]!=20&&caps[1]!=30)||(caps[14]&0x40))return STATUS_DEVICE_PROTOCOL_ERROR;
++       (caps[1]!=6&&caps[1]!=10&&caps[1]!=20&&caps[1]!=30)||(caps[14]&0x40)){TgGpuRecordValue("DockCapsCheck",1);return STATUS_DEVICE_PROTOCOL_ERROR;}
+     if(lanes>d->Lanes)lanes=d->Lanes;
+     if(caps[0]>=0x11&&!d->PowerSaved) {
+-        if(tg_dpaux_read(&d->Aux,0x600,&d->SinkPower,1)!=TG_AUX_OK||!(d->SinkPower&3))return STATUS_IO_DEVICE_ERROR;
++        r=tg_dpaux_read(&d->Aux,0x600,&d->SinkPower,1);TgGpuRecordValue("DockPowerRead",(long)r);
++        TgGpuRecordValue("DockSinkPower",(long)d->SinkPower);
++        if(r!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
+         d->PowerSaved=TRUE; /* even an interrupted D0 write requires retirement */
+-        UCHAR power=(UCHAR)((d->SinkPower&~3u)|1);
+-        if(tg_dpaux_write(&d->Aux,0x600,&power,1)!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
+-        delay_us(d,1000);
++        if(d->SinkPower&3) {
++            /* DP_SET_POWER: 0=D0, 1=D1, 2=D2, 3=D3. D0 is the normal state and
++             * must not be treated as an error; only wake a sleeping sink. */
++            UCHAR power=(UCHAR)(d->SinkPower&~3u);
++            r=tg_dpaux_write(&d->Aux,0x600,&power,1);TgGpuRecordValue("DockPowerWrite",(long)r);
++            if(r!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
++            delay_us(d,1000);
++        }
+     }
+-    if(tg_dpaux_edid_block(&d->Aux,0,edid)!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
++    r=tg_dpaux_edid_block(&d->Aux,0,edid);TgGpuRecordValue("DockEdidResult",(long)r);
++    if(r!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
+     bytes=((unsigned)edid[126]+1)*128;
+     if(bytes>sizeof(edid))return STATUS_NOT_SUPPORTED;
+-    for(unsigned i=1;i<bytes/128;++i)
+-        if(tg_dpaux_edid_block(&d->Aux,i,edid+i*128)!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
++    for(unsigned i=1;i<bytes/128;++i) {
++        r=tg_dpaux_edid_block(&d->Aux,i,edid+i*128);TgGpuRecordValue("DockEdidResult",(long)r);
++        if(r!=TG_AUX_OK)return STATUS_IO_DEVICE_ERROR;
++    }
+     mask=tg_dp_edid_modes(edid,bytes);
+     for(unsigned id=1;id<=2;++id) {
+         struct tg_dp_tu tu;
+         if(!tg_dp_tu_config(tg_dp_mode(id),rate,lanes,(caps[2]&0x80)!=0,&tu))mask&=~id;
+     }
++    TgGpuRecordValue("DockDiscoverMask",(long)mask);
+     if(!mask)return STATUS_NOT_SUPPORTED;
+     KIRQL irql;KeAcquireSpinLock(&d->CacheLock,&irql);
+     RtlCopyMemory(d->Edid,edid,bytes);d->EdidBytes=bytes;d->ModeMask=mask;d->Connected=TRUE;
+@@ -407,12 +524,22 @@ static NTSTATUS notify_child(TG_GPU_DOCK *d,ULONG uid,BOOLEAN connected)
+ {
+     DXGK_CHILD_STATUS child={.Type=StatusConnection,.ChildUid=uid,.HotPlug={.Connected=connected}};
+     const DXGKRNL_INTERFACE *dxgk=&d->Adapter->Engine.Dxgk;
+-    return dxgk->DxgkCbIndicateChildStatus(dxgk->DeviceHandle,&child);
++    NTSTATUS s=dxgk->DxgkCbIndicateChildStatus(dxgk->DeviceHandle,&child);
++    TgGpuRecordValue("ChildIndicated",(long)(uid*2+(connected?1:0)));
++    TgGpuRecordValue("ChildIndicateConnected",connected?1:0);
++    TgGpuRecordValue("ChildIndicateReturn",(long)s);
++    TgGpuRecordValue("ChildIndicatedCount",(long)InterlockedIncrement(&d->ChildIndicatedCount));
++    return s;
+ }
+ static BOOLEAN select_panel(PVOID context);
+ static VOID notify(TG_GPU_DOCK *d)
+ {
+-    if(!InterlockedCompareExchange(&d->NotifyReady,0,0)||cancelled(d))return;
++    if(cancelled(d))return;
++    BOOLEAN ready=InterlockedCompareExchange(&d->NotifyReady,0,0)!=0;
++    if(!ready)return; /* 39.17 B3: only after QueryChildRelations set NotifyReady */
++    trace_change(d,TR_CanaryNotify,"KmdCanaryNotify",3919);
++    trace_change(d,TR_DockNotifyAttempt,"DockNotifyAttempt",1);
++    trace_change(d,TR_DockNotifyReady,"DockNotifyReady",ready?1:0);
+     TG_GPU_ADAPTER *a=d->Adapter;
+     BOOLEAN connected=TgGpuDockConnected(a);
+     BOOLEAN hidden=InterlockedCompareExchange(&d->PanelHidden,0,0)!=0;
+@@ -451,14 +578,12 @@ static VOID notify(TG_GPU_DOCK *d)
+         }
+         if(!connected) {
+             if(d->Notified&&NT_SUCCESS(notify_child(d,d->Target,FALSE)))d->Notified=FALSE;
+-            if(!d->PanelHidden&&!d->PanelReported) {
+-                if(NT_SUCCESS(notify_child(d,a->Panel.Boot.TargetId,TRUE)))d->PanelReported=TRUE;
+-            }
+             return;
+         }
+     }
+     if(!d->Notified) {
+-        if(!NT_SUCCESS(notify_child(d,d->Target,TRUE)))return;
++        NTSTATUS ns=notify_child(d,d->Target,TRUE);TgGpuRecordValue("DockNotifyChildStatus",(long)ns);
++        if(!NT_SUCCESS(ns))return;
+         d->Notified=TRUE;
+     }
+     selected=InterlockedCompareExchange(&d->Selected,0,0)!=0;
+@@ -489,72 +614,178 @@ static VOID notify(TG_GPU_DOCK *d)
+             unlock(&d->Gate);
+         }
+     }
+-    /* One worker serializes these indications; a failed indication is retried
+-     * on the next poll instead of being forgotten. */
+-    if(d->PanelHidden) {
+-        if(d->PanelReported&&NT_SUCCESS(notify_child(d,a->Panel.Boot.TargetId,FALSE)))
+-            d->PanelReported=FALSE;
+-    } else if(!d->PanelReported&&NT_SUCCESS(notify_child(d,a->Panel.Boot.TargetId,TRUE))) {
+-        d->PanelReported=TRUE;
+-    }
++    /* 39.17 B3/B15: t0 is AlwaysConnected; do not send connection indications
++     * for it (only target1/t1 is Interruptible). */
+ }
+ static VOID poll_port(TG_GPU_DOCK *d)
+ {
++    trace_change(d,TR_CanaryPoll,"KmdCanaryPoll",3919);
++    trace_change(d,TR_DockDpCbCount,"DockDpCbCount",(long)d->DpCbCount);
++    trace_change(d,TR_DockDpCbLastUp,"DockDpCbLastUp",(long)d->DpCbLastUp);
++    { ULONGLONG t=KeQueryInterruptTime(),cb=d->DpCbTime;
++      trace_change(d,TR_DockDpCbAgeMs,"DockDpCbAgeMs",cb&&t>cb?(long)((t-cb)/10000ULL):0); }
+     if(d->Request) {
+         d->LastStatus=complete_request(d,0);
+-        if(d->Request)return;
++        if(d->Request) {
++            ULONGLONG t=KeQueryInterruptTime();
++            if(d->ReqStartTime&&t>d->ReqStartTime&&t-d->ReqStartTime>=20000000ULL) {
++                trace_change(d,TR_DockReqPendingOp,"DockReqPendingOp",(long)d->RequestInput.reg);
++                trace_change(d,TR_DockReqPendingAddr,"DockReqPendingAddr",(long)d->RequestInput.address);
++                d->ReqWaitMs=(ULONG)((t-d->ReqStartTime)/10000ULL);
++                trace_change(d,TR_DockReqPendingMs,"DockReqPendingMs",(long)d->ReqWaitMs);
++            }
++            trace_change(d,TR_DockPollStage,"DockPollStage",1);
++            return;
++        }
++        d->ReqStartTime=0;
+         /* A timed-out operation never resumes ordinary setup. */
+         cache_disconnected(d);d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
+     }
+     if(d->FailedEpoch&&owned(d)) {
+-        d->LastStatus=retire(d);if(owned(d))return;
++        d->LastStatus=retire(d);
++        if(owned(d)) {
++            d->RetireFails++;
++            trace_change(d,TR_DockRetireStatus,"DockRetireStatus",(long)d->LastStatus);
++            trace_change(d,TR_DockRetireFails,"DockRetireFails",(long)d->RetireFails);
++            trace_change(d,TR_DockPollStage,"DockPollStage",2);
++            return;
++        }
++        d->RetireFails=0;
+     }
+-    d->LastStatus=files(d);if(d->LastStatus!=STATUS_SUCCESS)return;
++    d->LastStatus=files(d);trace_change(d,TR_DockFiles,"DockFiles",(long)d->LastStatus);
++    if(d->LastStatus!=STATUS_SUCCESS){trace_change(d,TR_DockPollStage,"DockPollStage",3);return;}
+     TG_DOCK_STATUS in={.Version=1};
+     d->LastStatus=request(d,d->Battery,TG_DOCK_STATUS_IOCTL,&in,sizeof(in));
+-    if(d->Request)return;
++    trace_change(d,TR_DockBatteryStatus,"DockBatteryStatus",(long)d->LastStatus);
++    if(d->Request){trace_change(d,TR_DockPollStage,"DockPollStage",4);return;}
+     const TG_DOCK_STATUS *b=&d->BatteryReply;
+     BOOLEAN valid=d->LastStatus==STATUS_SUCCESS&&b->Version==1&&b->Board==d->Adapter->Resources.DockBoard&&
+         !b->Reserved&&(b->Flags&3)==3&&b->SampleAgeMs<=2000&&
+         (b->Lanes==1||b->Lanes==2||(b->Lanes==4&&b->Board==TG_DP_AULA));
++    trace_change(d,TR_DockDpUp,"DockDpUp",d->DpUp?1:0);
++    trace_change(d,TR_DockDpFlags,"DockDpFlags",(long)b->Flags);
++    trace_change(d,TR_DockDpEpoch,"DockDpEpoch",(long)b->Epoch);
++    trace_change(d,TR_DockKmdEpoch,"DockKmdEpoch",(long)d->Epoch);
++    trace_change(d,TR_DockBatteryValid,"DockBatteryValid",valid?1:0);
++    trace_change(d,TR_DockBatteryLanes,"DockBatteryLanes",(long)b->Lanes);
++    trace_change(d,TR_DockProvider,"DockProvider",(d->Provider!=NULL)?1:0);
++    trace_change(d,TR_DockCallbackMode,"DockCallbackMode",d->CallbackMode?1:0);
+     if(!valid||b->Epoch!=d->Epoch||b->Lanes!=d->Lanes) {
+-        cache_disconnected(d);d->LastStatus=retire(d);if(owned(d))return;
++        cache_disconnected(d);d->LastStatus=retire(d);
++        if(owned(d)){trace_change(d,TR_DockPollStage,"DockPollStage",2);return;}
+         if(!valid) {
+             d->FailedEpoch=FALSE;
+-            if(d->Battery){ObfDereferenceObject(d->Battery);d->Battery=NULL;}
+-            return;
++            if(!d->Aux.ready) {
++                if(d->Battery){ObfDereferenceObject(d->Battery);d->Battery=NULL;}
++                trace_change(d,TR_DockPollStage,"DockPollStage",5);
++                return;
++            }
++            /* F13.1: keep probing HPD through the already-open AUX even when
++             * the callback has not reported DpUp. */
++            trace_change(d,TR_DockInvalidHpdPoll,"DockStatusInvalidHpdPoll",1);
++        } else {
++            d->Epoch=b->Epoch;d->Lanes=b->Lanes;d->FailedEpoch=FALSE;
+         }
+-        d->Epoch=b->Epoch;d->Lanes=b->Lanes;d->FailedEpoch=FALSE;
+     }
+-    if(d->FailedEpoch&&d->BlockedEpoch==d->Epoch)return;
++    if(d->FailedEpoch&&d->BlockedEpoch==d->Epoch){trace_change(d,TR_DockPollStage,"DockPollStage",6);return;}
++
++    /* 39.14: dock presence does not depend on monitor HPD. Provider+claim or
++     * DpAltUp (switchbattery Flags=3) or valid battery status is enough. */
++    TgGpuRecordValue("DockOnline",TgGpuDockOnline(d->Adapter)?1:0);
+     if(!d->Aux.ready) {
+-        d->LastStatus=open_port(d);if(d->LastStatus!=STATUS_SUCCESS)goto failed;
++        d->LastStatus=open_port(d);TgGpuRecordValue("DockOpenStatus",(long)d->LastStatus);
++        if(d->LastStatus!=STATUS_SUCCESS) {
++            if(!TgGpuDockOnline(d->Adapter)) {
++                trace_change(d,TR_DockPollStage,"DockPollStage",7);
++                goto failed;
++            }
++            /* HPD/DP_ENABLE/AUX failure with an online dock: expose target1
++             * with fixed fallback modes, keep HpdProbed=0 so request()'s
++             * !HpdProbed gate retries open_port, and retry next poll. */
++            TgGpuRecordValue("DockModeFallback",1);
++            TgGpuRecordValue("DockEdidResult",(long)STATUS_IO_DEVICE_ERROR);
++            trace_change(d,TR_DockHpdProbed,"DockHpdProbed",d->HpdProbed?1:0);
++            trace_change(d,TR_DockConnected,"DockConnected",TgGpuDockConnected(d->Adapter)?1:0);
++            trace_change(d,TR_DockModes,"DockModes",(long)TgGpuDockModes(d->Adapter));
++            trace_change(d,TR_DockPollStage,"DockPollStage",9);
++            return;
++        }
++    }
++    /* 39.10 K8: HPD_CONFIG was just written; do not trust a single low read.
++     * 39.14: a low HPD (monitor asleep/no input) or HPD read timeout is normal
++     * and must not fail/disconnect the dock path. */
++    bool hpd=false; BOOLEAN hpd_ok=TRUE;
++    for(ULONG i=0;i<3;i++) {
++        if(tg_dpaux_hpd(&d->Aux,&hpd)!=TG_AUX_OK) { hpd_ok=FALSE; break; }
++        if(hpd)break;
++        if(i<2)delay_us(d,10000);
++    }
++    if(!hpd_ok) TgGpuRecordValue("DockHpdReadFail",1);
++    trace_change(d,TR_DockHpd,"DockHpd",hpd?1:0);
++    trace_change(d,TR_DockAuxReady,"DockAuxReady",d->Aux.ready?1:0);
++    d->DockHpd=hpd?1:0;d->HpdProbed=TRUE;
++    d->HpdProbeTime=KeQueryInterruptTime();
++    if(hpd) d->HpdReprobeInterval=50000000ULL;
++    else if(d->HpdReprobeInterval<50000000ULL) d->HpdReprobeInterval=50000000ULL;
++    else if(d->HpdReprobeInterval<300000000ULL) {
++        d->HpdReprobeInterval*=2;
++        if(d->HpdReprobeInterval>300000000ULL)d->HpdReprobeInterval=300000000ULL;
+     }
+-    bool hpd=false;
+-    if(tg_dpaux_hpd(&d->Aux,&hpd)!=TG_AUX_OK){d->LastStatus=STATUS_IO_DEVICE_ERROR;goto failed;}
+     if(!hpd) {
+-        if(TgGpuDockConnected(d->Adapter)) {
+-            cache_disconnected(d);d->LastStatus=retire(d);
+-        }
+-        return;
++        /* HPD low is normal for a sleeping/no-input monitor. Keep AUX/rail
++         * and target1 exposed; do NOT cache_disconnected/retire/return. */
++        d->LinkFailures=0;d->LinkRetryAfter=0;
+     }
+-    if(!TgGpuDockConnected(d->Adapter)) {
+-        d->LastStatus=discover(d);if(d->LastStatus!=STATUS_SUCCESS)goto failed;
++    if(!d->Connected) {
++        if(d->Aux.ready) {
++            TgGpuRecordValue("DockEdidResult",(long)STATUS_IO_DEVICE_ERROR);
++            d->LastStatus=discover(d);
++            if(d->LastStatus!=STATUS_SUCCESS) {
++                TgGpuRecordValue("DockEdidResult",(long)d->LastStatus);
++                if(!TgGpuDockOnline(d->Adapter)) {
++                    trace_change(d,TR_DockPollStage,"DockPollStage",10);
++                    goto failed;
++                }
++                /* No EDID (monitor asleep/no HPD): fallback 720p/1080p; keep
++                 * target1 connected and retry EDID on later polls. */
++                TgGpuRecordValue("DockModeFallback",1);
++            } else {
++                TgGpuRecordValue("DockModeFallback",0);
++            }
++        } else if(TgGpuDockOnline(d->Adapter)) {
++            TgGpuRecordValue("DockEdidResult",(long)STATUS_IO_DEVICE_ERROR);
++            TgGpuRecordValue("DockModeFallback",1);
++        } else {
++            trace_change(d,TR_DockPollStage,"DockPollStage",10);
++            goto failed;
++        }
+     }
+-    if(d->Link.trained&&tg_dp_link_step(&d->Link)!=TG_DP_OK) {
+-        d->LastStatus=STATUS_IO_DEVICE_ERROR;goto failed;
++    trace_change(d,TR_DockConnected,"DockConnected",TgGpuDockConnected(d->Adapter)?1:0);trace_change(d,TR_DockModes,"DockModes",(long)TgGpuDockModes(d->Adapter));
++    trace_change(d,TR_DockLinkTrained,"DockLinkTrained",d->Link.trained?1:0);
++    trace_change(d,TR_DockSelected,"DockSelected",d->Selected?1:0);
++    trace_change(d,TR_DockNotified,"DockNotified",d->Notified?1:0);
++    if(d->Link.trained) {
++        enum tg_dp_link_result lr=tg_dp_link_step(&d->Link);trace_change(d,TR_DockLinkStep,"DockLinkStep",(long)lr);
++        if(lr!=TG_DP_OK){d->LastStatus=STATUS_IO_DEVICE_ERROR;goto failed;}
+     }
++    trace_change(d,TR_DockPollStage,"DockPollStage",9);
+     return;
+ failed:
+-    cache_disconnected(d);d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
++    trace_change(d,TR_DockPollStage,"DockPollStage",10);
++    trace_change(d,TR_DockLastStatus,"DockLastStatus",(long)d->LastStatus);
++    cache_disconnected(d);
++    if(d->LinkFailures<8)d->LinkFailures++;
++    d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
+     (VOID)retire(d);
+ }
++
+ static VOID NTAPI dock_thread(PVOID context)
+ {
+     TG_GPU_DOCK *d=context;
+     /* A completed suspend/reset retired the old link. If Windows had seen it
+      * connected, report the retired state before rediscovery/reconfiguration. */
+     notify(d);
++    ULONG polls=0;
+     for(;;) {
+         NTSTATUS s=lock(&d->Gate);BOOLEAN done=FALSE;
+         if(s==STATUS_SUCCESS) {
+@@ -562,11 +793,30 @@ static VOID NTAPI dock_thread(PVOID context)
+                 cache_disconnected(d);d->LastStatus=retire(d);
+                 done=!owned(d);
+                 if(done)close_files(d);
+-            } else poll_port(d);
++            } else {
++                poll_port(d);
++                polls++;
++                if((polls%40)==0)
++                    trace_change(d,TR_DockPollCount,"DockPollCount",(long)polls);
++            }
+             unlock(&d->Gate);
++        } else {
++            trace_change(d,TR_DockGateFails,"DockGateFails",
++                (long)InterlockedIncrement(&d->GateFails));
+         }
+         if(done)break;
+         notify(d);
++        /* 39.11: safe second connected indication in the poll thread, after
++         * notify(), without d->Gate and outside discover(). Does not touch
++         * Notified and does not return NOT_READY from QueryChildStatus. */
++        if(TgGpuDockConnected(d->Adapter)&&!d->ConnectIndicated) {
++            NTSTATUS ns=notify_child(d,d->Target,TRUE);
++            TgGpuRecordValue("DockNotifyChildStatus",(long)ns);
++            if(NT_SUCCESS(ns)) {
++                d->ConnectIndicated=TRUE;
++                TgGpuRecordValue("ConnectIndicated",1);
++            }
++        }
+         LARGE_INTEGER interval={.QuadPart=-2500000};
+         (VOID)KeWaitForSingleObject(&d->Wake,Executive,KernelMode,FALSE,&interval);
+     }
+@@ -575,12 +825,19 @@ static VOID NTAPI dock_thread(PVOID context)
+ NTSTATUS TgGpuDockStart(TG_GPU_ADAPTER *a)
+ {
+     TG_GPU_DOCK *d=&a->Dock;
++    TgGpuRecordValue("KmdCanaryDockStart",3919);
+     if(!d->Initialized||!a->Resources.DockAvailable||!a->Panel.Dc.owned||
+        !a->Engine.Dxgk.DxgkCbIndicateChildStatus)return STATUS_NOT_SUPPORTED;
+     NTSTATUS s=lock(&d->LifeGate);if(s!=STATUS_SUCCESS)return s;
+     if(d->Thread) {s=STATUS_DEVICE_BUSY;goto done;}
+     if(owned(d)){s=STATUS_INVALID_DEVICE_STATE;goto done;}
+     d->Target=a->Panel.Boot.TargetId==0?1:0;d->FailedEpoch=FALSE;
++    d->DesiredMode=0;d->LinkFailures=0;d->LinkRetryAfter=0;
++    d->ConnectIndicated=FALSE;d->ChildIndicatedCount=0;d->QChildStatusCalls=0;d->ActiveSource=0;d->VisSource0=TRUE;d->VisSource1=TRUE;d->DockFlipCalls=0;d->EnumSawTarget1=d->EnumSawExternal=d->EnumPathsMax=d->EnumCount=0;d->IsSupExtCount=d->IsSupExtResult1=0;d->ValidateSeen=d->CommitSeen=d->SetTimingsSeen=d->SetTargetSeen=0;d->ValidateResultLast=0;
++    d->DockHpd=0;d->HpdProbed=0;
++    d->HpdProbeTime=0;d->HpdReprobeInterval=50000000ULL;
++    d->DpCbCount=0;d->DpCbLastUp=0;d->DpCbTime=0;d->ReqStartTime=0;
++    d->RetireFails=0;d->GateFails=0;
+     d->Reported=TRUE;InterlockedExchange(&d->Stopping,FALSE);
+     d->ProviderRejected=FALSE;d->ProviderQueryFailures=0;d->RailClaimed=FALSE;
+     { KIRQL irql;KeAcquireSpinLock(&d->DpLock,&irql);
+@@ -607,14 +864,83 @@ NTSTATUS TgGpuDockStop(TG_GPU_ADAPTER *a)
+ }
+ BOOLEAN TgGpuDockTarget(const TG_GPU_ADAPTER *a,ULONG uid)
+ {return a->Dock.Reported&&uid==a->Dock.Target;}
++/* 39.14: dock presence without monitor HPD/EDID. */
++/* 39.17 B1: only external evidence. d->DpUp/d->DpTime come from switchbattery's
++ * DpAlt callback (not the KMD-synthesized callback-mode Flags=3 reply), and
++ * d->DockHpd is the real AUX HPD; d->Connected means EDID was read. The old
++ * Provider&&RailClaimed (self-claimed rail) and BatteryReply Flags=3
++ * (KMD-synthesized) proofs are deliberately NOT used. */
++static BOOLEAN dp_up_fresh(TG_GPU_DOCK *d)
++{
++    KIRQL irql;BOOLEAN up;ULONGLONG now=KeQueryInterruptTime();
++    KeAcquireSpinLock(&d->DpLock,&irql);
++    up=d->DpUp&&d->DpTime&&now>=d->DpTime&&now-d->DpTime<=70000000ULL;
++    KeReleaseSpinLock(&d->DpLock,irql);
++    return up;
++}
++BOOLEAN TgGpuDockOnline(TG_GPU_ADAPTER *a)
++{
++    TG_GPU_DOCK *d=&a->Dock;
++    if(!d->Initialized||!a->Resources.DockAvailable||!d->Reported||
++       !a->Panel.ChildReported||!d->Target)return FALSE;
++    if(dp_up_fresh(d))return TRUE;      /* switchbattery DP Alt configured, <=7 s */
++    if(d->DockHpd)return TRUE;          /* real AUX HPD latched high */
++    KIRQL irql;KeAcquireSpinLock(&d->CacheLock,&irql);
++    BOOLEAN c=d->Connected;             /* EDID read */
++    KeReleaseSpinLock(&d->CacheLock,irql);
++    return c;
++}
+ ULONG TgGpuDockModes(TG_GPU_ADAPTER *a)
+ {
+     TG_GPU_DOCK *d=&a->Dock;if(!d->Initialized)return 0;
+     KIRQL irql;KeAcquireSpinLock(&d->CacheLock,&irql);ULONG mask=d->Connected?d->ModeMask:0;
+-    KeReleaseSpinLock(&d->CacheLock,irql);return mask;
++    KeReleaseSpinLock(&d->CacheLock,irql);
++    /* 39.14: no EDID/HPD (monitor asleep) but dock online -> fixed 720p/1080p. */
++    if(!mask&&TgGpuDockOnline(a))mask=3;
++    return mask;
+ }
+ BOOLEAN TgGpuDockConnected(TG_GPU_ADAPTER *a)
+ {return TgGpuDockModes(a)!=0;}
++
++/* 39.15: bounded, PASSIVE wait for the dock thread to reach online/connected.
++ * Called from StartDevice after TgGpuDockStart and before returning children,
++ * so the OS's first QueryChildRelations sees target1 as present/connected.
++ * Result: 0=connected/online, 1=timeout, 2=no dock, 3=other (thread stopped). */
++ULONG TgGpuDockWaitReady(TG_GPU_ADAPTER *a, ULONG timeout_ms)
++{
++    TG_GPU_DOCK *d=&a->Dock;
++    ULONG result=3;
++    ULONGLONG t0;
++    if(!a->Resources.DockAvailable||!d->Reported) {
++        TgGpuRecordValue("StartDockWaitMs",0);
++        TgGpuRecordValue("StartDockWaitResult",2);
++        TgGpuRecordValue("StartDockWaitOnline",TgGpuDockOnline(a)?1:0);
++        TgGpuRecordValue("StartDockWaitConnected",TgGpuDockConnected(a)?1:0);
++        return 2;
++    }
++    if(!d->Thread) {
++        TgGpuRecordValue("StartDockWaitMs",0);
++        TgGpuRecordValue("StartDockWaitResult",3);
++        TgGpuRecordValue("StartDockWaitOnline",TgGpuDockOnline(a)?1:0);
++        TgGpuRecordValue("StartDockWaitConnected",TgGpuDockConnected(a)?1:0);
++        return 3;
++    }
++    t0=KeQueryInterruptTime();
++    for(;;) {
++        if(TgGpuDockConnected(a)||TgGpuDockOnline(a)) { result=0; break; }
++        ULONGLONG now=KeQueryInterruptTime();
++        ULONG elapsed=(ULONG)((now-t0)/10000ULL);
++        if(elapsed>=timeout_ms) { result=1; break; }
++        if(InterlockedCompareExchange(&d->Stopping,0,0)) { result=3; break; }
++        LARGE_INTEGER interval={.QuadPart=-500000}; /* 50 ms; PASSIVE */
++        (VOID)KeDelayExecutionThread(KernelMode,FALSE,&interval);
++    }
++    TgGpuRecordValue("StartDockWaitMs",(long)((KeQueryInterruptTime()-t0)/10000ULL));
++    TgGpuRecordValue("StartDockWaitResult",(long)result);
++    TgGpuRecordValue("StartDockWaitOnline",TgGpuDockOnline(a)?1:0);
++    TgGpuRecordValue("StartDockWaitConnected",TgGpuDockConnected(a)?1:0);
++    return result;
++}
+ NTSTATUS TgGpuDockDescriptor(TG_GPU_ADAPTER *a,PDXGK_DEVICE_DESCRIPTOR descriptor)
+ {
+     TG_GPU_DOCK *d=&a->Dock;KIRQL irql;
+@@ -648,23 +974,77 @@ static BOOLEAN select_panel(PVOID context)
+     tg_t214_dc_set_vblank(&panel->Dc,!panel->Stopping&&(panel->NotifyVBlank||panel->NotifyMpoVBlank));
+     return TRUE;
+ }
+-NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN active)
++NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN active,ULONG source)
+ {
++    TgGpuRecordValue("DockSetTargetActive",active?1:0);TgGpuRecordValue("DockSetTargetMode",(long)mode);
++    TgGpuRecordValue("DockSetTargetTarget",(long)target);
++    TgGpuRecordValue("DockSetTargetSource",(long)source);
++    InterlockedExchange(&a->Dock.SetTargetSeen,1);TgGpuRecordValue("SetTargetSeen",1);
+     TG_GPU_DOCK *d=&a->Dock;
++    trace_change(d,TR_CanarySetTarget,"KmdCanarySetTarget",3919);
+     BOOLEAN external=TgGpuDockTarget(a,target);
++    TgGpuRecordValue("DockSetTargetExternal",external?1:0);
++    TgGpuRecordValue("B15Target0",(!external&&active&&target==a->Panel.Boot.TargetId)?1:0);
++    if(external&&active&&mode==0) {
++        ULONG m=TgGpuDockModes(a);
++        if(m) { mode=(m&2)?2:((m&1)?1:0); TgGpuRecordValue("DockSetTargetMappedMode",(long)mode); }
++    }
+     if(!external&&target!=a->Panel.Boot.TargetId)return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+-    if(!external&&active&&InterlockedCompareExchange(&d->PanelHidden,0,0))
++    if(external&&active&&d->LinkRetryAfter&&now_us(d)<d->LinkRetryAfter) {
++        TgGpuRecordValue("DockLinkBackoff",1);
++        TgGpuRecordValue("DockSetTargetResult",(long)STATUS_DEVICE_NOT_READY);
+         return STATUS_DEVICE_NOT_READY;
++    }
++    /* 39.17 B15: activating internal target0 must always be allowed even if
++     * PanelHidden was set while external was active. */
+     if(!d->Reported)return external?STATUS_DEVICE_NOT_READY:TgGpuPanelSetTargetActive(a,active);
+     NTSTATUS s=lock(&d->Gate);if(s!=STATUS_SUCCESS)return s;
++    if(external&&active&&!d->Aux.ready) {
++        NTSTATUS os=open_port(d);TgGpuRecordValue("DockSetTargetOpenStatus",(long)os);
++        if(os!=STATUS_SUCCESS){s=STATUS_DEVICE_NOT_READY;goto done;}
++    }
+     if(!active&&external!=(d->Selected!=FALSE)) {
+         s=external?STATUS_SUCCESS:TgGpuPanelSetTargetActive(a,FALSE);goto done;
+     }
++    if(!external&&active) {
++        /* 39.17 B15: OS/driver wants the internal panel back (PC screen only /
++         * Clone revert). Always allow: stop external video, unselect dock,
++         * select panel, activate t0, clear PanelHidden/PanelRestorePending. */
++        d->Retiring=TRUE;s=stop_video(d);d->Retiring=FALSE;
++        if(s==STATUS_SUCCESS) {
++            InterlockedExchange(&d->Selected,FALSE);
++            s=TgGpuPanelSynchronize(a,select_panel,d);
++            if(s==STATUS_SUCCESS)s=TgGpuPanelSetTargetActive(a,TRUE);
++            if(s==STATUS_SUCCESS) {
++                InterlockedExchange(&d->PanelHidden,FALSE);
++                d->PanelRestorePending=FALSE;
++                InterlockedExchange(&d->ActiveSource,0);
++                d->VisSource0=TRUE;
++                a->Panel.SourceVisible=TRUE;
++                TgGpuRecordValue("VisReset",1);
++                TgGpuRecordValue("B15Target0",1);
++            }
++        }
++        goto done;
++    }
+     if(!external||!active) {
++        /* Deactivating external (Selected must be cleared) or deactivating
++         * internal. */
+         d->Retiring=TRUE;s=stop_video(d);d->Retiring=FALSE;
+         if(s==STATUS_SUCCESS) {
+-            if(external)InterlockedExchange(&d->Selected,TRUE);
+-            else s=TgGpuPanelSynchronize(a,select_panel,d);
++            if(external) {
++                InterlockedExchange(&d->Selected,FALSE);
++                InterlockedExchange(&d->ActiveSource,0);
++                d->VisSource0=TRUE;
++                a->Panel.SourceVisible=TRUE;
++                TgGpuRecordValue("VisReset",1);
++            } else {
++                s=TgGpuPanelSynchronize(a,select_panel,d);
++                InterlockedExchange(&d->ActiveSource,0);
++                d->VisSource0=TRUE;
++                a->Panel.SourceVisible=TRUE;
++                TgGpuRecordValue("VisReset",1);
++            }
+             if(s==STATUS_SUCCESS)s=TgGpuPanelSetTargetActive(a,!external&&active);
+         }
+         goto done;
+@@ -696,10 +1076,31 @@ NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN ac
+     s=TgGpuPanelSynchronize(a,publish,&publication);
+     if(s==STATUS_SUCCESS)s=publication.Status;
+     if(s!=STATUS_SUCCESS)goto failed;
+-    d->DesiredMode=mode;
++    d->DesiredMode=mode;d->LinkFailures=0;d->LinkRetryAfter=0;
++    InterlockedExchange(&d->ActiveSource,(LONG)source);
++    /* 39.19: switching to external s1 resets the new active source visibility
++     * to TRUE so a stale source1=FALSE recorded before activation cannot black
++     * the external output. OS source1=FALSE after this still turns it off. */
++    if(source==1)d->VisSource1=TRUE;else d->VisSource0=TRUE;
++    a->Panel.SourceVisible=TRUE;
++    TgGpuRecordValue("VisReset",1);
+     goto done;
+ failed:
+-    cache_disconnected(d);d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
++    /* F9.2: a link/activation failure is a mode-set failure, not an unplug.
++     * Keep the child connected so the OS reverts its topology, and retry with
++     * an exponential per-plug backoff instead of a 3 s disconnect/reconnect
++     * storm. Do not cache_disconnected() here. */
++    d->DesiredMode=0;
++    if(d->LinkFailures<8)d->LinkFailures++;
++    {
++        ULONG shift=d->LinkFailures>5?5:d->LinkFailures;
++        ULONGLONG ms=1000ULL<<shift;
++        if(ms>30000ULL)ms=30000ULL;
++        d->LinkRetryAfter=now_us(d)+ms*1000ULL;
++        TgGpuRecordValue("DockLinkFailures",(long)d->LinkFailures);
++        TgGpuRecordValue("DockLinkRetryMs",(long)ms);
++    }
++    d->FailedEpoch=FALSE;
+     (VOID)retire(d);KeSetEvent(&d->Wake,IO_NO_INCREMENT,FALSE);
+     if(!d->Published) {
+         (VOID)TgGpuPanelSynchronize(a,select_panel,d);
+@@ -709,7 +1110,17 @@ failed:
+             d->PanelRestorePending=FALSE;
+         }
+     }
+-done:d->LastStatus=s;unlock(&d->Gate);return s;
++done:
++    d->LastStatus=s;
++    TgGpuRecordValue("B15Selected",InterlockedCompareExchange(&d->Selected,0,0)?1:0);
++    TgGpuRecordValue("B15PanelHidden",InterlockedCompareExchange(&d->PanelHidden,0,0)?1:0);
++    TgGpuRecordValue("DockActiveSource",(long)InterlockedCompareExchange(&d->ActiveSource,0,0));
++    TgGpuRecordValue("VisSource0",(long)(d->VisSource0?1:0));
++    TgGpuRecordValue("VisSource1",(long)(d->VisSource1?1:0));
++    TgGpuRecordValue("DockSourceVisible",(long)(a->Panel.SourceVisible?1:0));
++    TgGpuRecordValue("PanelSourceVisible",(long)(a->Panel.SourceVisible?1:0));
++    TgGpuRecordValue("DockSetTargetResult",(long)s);
++    unlock(&d->Gate);return s;
+ }
+ 
+ static BOOLEAN latched(TG_GPU_DOCK *d)
+@@ -726,27 +1137,47 @@ typedef struct {TG_GPU_DOCK *Dock;TG_DOCK_FLIP Flip;NTSTATUS Status;BOOLEAN Conf
+ static BOOLEAN flip_action(PVOID context)
+ {
+     DOCK_FLIP_ACTION *x=context;TG_GPU_DOCK *d=x->Dock;
+-    if(!d->Published||!d->Selected||d->Stopping){x->Status=STATUS_DEVICE_NOT_READY;return TRUE;}
++    const LONG active_src=d->Selected?InterlockedCompareExchange(&d->ActiveSource,0,0):0;
++    TgGpuRecordValue("DockFlipSource",(long)active_src);
++    TgGpuRecordValue("DockFlipVisibleIn",x->Flip.Visible?1:0);
++    if(!d->Published||!d->Selected||d->Stopping) {
++        x->Status=STATUS_DEVICE_NOT_READY;
++        TgGpuRecordValue("DockFlipVisibleOut",0);
++        TgGpuRecordValue("DockFlipLastResult",(long)x->Status);
++        return TRUE;
++    }
+     BOOLEAN active=latched(d);
+     if(x->Confirm) {
+         x->Status=active&&d->Displayed.Address==x->Flip.Address&&d->Displayed.Pitch==x->Flip.Pitch&&
+             d->Displayed.Visible==x->Flip.Visible&&d->Displayed.PresentId==x->Flip.PresentId?STATUS_SUCCESS:STATUS_PENDING;
++        TgGpuRecordValue("DockFlipVisibleOut",x->Flip.Visible?1:0);
++        TgGpuRecordValue("DockFlipLastResult",(long)x->Status);
+         return TRUE;
+     }
+-    if(d->Pending.Address){x->Status=STATUS_DEVICE_BUSY;return TRUE;}
++    if(d->Pending.Address){x->Status=STATUS_DEVICE_BUSY;TgGpuRecordValue("DockFlipVisibleOut",0);TgGpuRecordValue("DockFlipLastResult",(long)x->Status);return TRUE;}
+     if(!x->Flip.Address) {
+-        if(x->Flip.Visible){x->Status=STATUS_INVALID_PARAMETER;return TRUE;}
+-        if(!active||!d->Displayed.Address){x->Status=STATUS_SUCCESS;return TRUE;}
++        if(x->Flip.Visible){x->Status=STATUS_INVALID_PARAMETER;TgGpuRecordValue("DockFlipVisibleOut",0);TgGpuRecordValue("DockFlipLastResult",(long)x->Status);return TRUE;}
++        if(!active||!d->Displayed.Address){x->Status=STATUS_SUCCESS;TgGpuRecordValue("DockFlipVisibleOut",0);TgGpuRecordValue("DockFlipLastResult",(long)x->Status);return TRUE;}
+         x->Flip.Address=d->Displayed.Address;x->Flip.Pitch=d->Displayed.Pitch;
+     }
+-    x->Flip.Visible=x->Flip.Visible&&d->Adapter->Panel.SourceVisible;
++    /* 39.18: per-active-source visibility. External-only active source is s1
++     * (or s0 when s0->t1 dock source was chosen); the inactive source's
++     * visibility must NEVER black out the active output. */
++    const BOOLEAN source_visible=(active_src==1)?(d->VisSource1!=0):(d->VisSource0!=0);
++    x->Flip.Visible=x->Flip.Visible&&source_visible;
++    TgGpuRecordValue("DockFlipVisibleOut",x->Flip.Visible?1:0);
+     enum tg_dp_video_result r=tg_dp_video_queue(&d->Video,x->Flip.Address,x->Flip.Pitch,x->Flip.Visible!=FALSE);
+     x->Status=r==TG_DP_VIDEO_OK?STATUS_SUCCESS:r==TG_DP_VIDEO_BUSY?STATUS_DEVICE_BUSY:STATUS_IO_DEVICE_ERROR;
+     if(r==TG_DP_VIDEO_OK)d->Pending=x->Flip;
++    TgGpuRecordValue("DockFlipLastResult",(long)x->Status);
+     return TRUE;
+ }
+ NTSTATUS TgGpuDockFlip(TG_GPU_ADAPTER *a,const TG_DOCK_FLIP *flip,BOOLEAN wait)
+ {
++    TgGpuRecordValue("DockFlipCalls",(long)InterlockedIncrement(&a->Dock.DockFlipCalls));
++    TgGpuRecordValue("DockFlipAddr",flip?(long)flip->Address:0);
++    TgGpuRecordValue("DockFlipVisibleIn",(flip&&flip->Visible)?1:0);
++    TgGpuRecordValue("DockFlipSource",(long)(a->Dock.Selected?InterlockedCompareExchange(&a->Dock.ActiveSource,0,0):0));
+     if(wait&&KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+     DOCK_FLIP_ACTION x={.Dock=&a->Dock,.Flip=*flip,.Status=STATUS_UNSUCCESSFUL};
+     if(KeGetCurrentIrql()>DISPATCH_LEVEL){(VOID)flip_action(&x);return x.Status;}
+@@ -772,12 +1203,51 @@ static BOOLEAN visibility(PVOID p)
+     if(x->Have){x->Flip=d->Displayed;x->Flip.Visible=x->Visible;}
+     return TRUE;
+ }
+-NTSTATUS TgGpuDockSetVisibility(TG_GPU_ADAPTER *a,BOOLEAN visible)
++NTSTATUS TgGpuDockSetVisibility(TG_GPU_ADAPTER *a,ULONG source,BOOLEAN visible)
+ {
+-    TG_GPU_DOCK *d=&a->Dock;if(!d->Reported)return TgGpuPanelSetVisibility(a,visible);
++    TG_GPU_DOCK *d=&a->Dock;
++    const LONG active_src=d->Selected?InterlockedCompareExchange(&d->ActiveSource,0,0):0;
++    const BOOLEAN applied=(source==(ULONG)active_src);
++    TgGpuRecordValue("VisSource",(long)source);
++    TgGpuRecordValue("VisVisible",visible?1:0);
++    TgGpuRecordValue("VisActiveSource",(long)active_src);
++    if(!applied) {
++        /* 39.19: do NOT record a non-active source's visibility at all. While
++         * internal is active, OS source1=FALSE must not poison VisSource1; while
++         * external s1 is active, OS source0=FALSE must not poison VisSource0. */
++        TgGpuRecordValue("VisIgnoredSource",(long)source);
++        TgGpuRecordValue("VisSource0",d->VisSource0?1:0);
++        TgGpuRecordValue("VisSource1",d->VisSource1?1:0);
++        TgGpuRecordValue("DockActiveSource",(long)active_src);
++        TgGpuRecordValue("VisApplied",0);
++        const BOOLEAN effective=(active_src==1)?(d->VisSource1!=0):(d->VisSource0!=0);
++        TgGpuRecordValue("DockSourceVisible",effective?1:0);
++        TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
++        return STATUS_SUCCESS;
++    }
++    /* Only the active source's own visibility is recorded. */
++    if(source==0)d->VisSource0=visible?1:0;
++    else if(source==1)d->VisSource1=visible?1:0;
++    const BOOLEAN effective=visible?1:0;
++    TgGpuRecordValue("VisIgnoredSource",-1);
++    TgGpuRecordValue("VisSource0",d->VisSource0?1:0);
++    TgGpuRecordValue("VisSource1",d->VisSource1?1:0);
++    TgGpuRecordValue("DockActiveSource",(long)active_src);
++    TgGpuRecordValue("VisApplied",1);
++    TgGpuRecordValue("DockSourceVisible",effective?1:0);
++    TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
++    if(!d->Reported) {
++        NTSTATUS s=TgGpuPanelSetVisibility(a,effective);
++        TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
++        return s;
++    }
+     NTSTATUS s=lock(&d->Gate);if(s!=STATUS_SUCCESS)return s;
+-    if(!d->Selected||!d->Published){s=TgGpuPanelSetVisibility(a,visible);unlock(&d->Gate);return s;}
+-    DOCK_VISIBILITY x={.Dock=d,.Visible=visible};
++    if(!d->Selected||!d->Published){
++        s=TgGpuPanelSetVisibility(a,effective);
++        TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
++        unlock(&d->Gate);return s;
++    }
++    DOCK_VISIBILITY x={.Dock=d,.Visible=effective};
+     const ULONGLONG deadline=KeQueryInterruptTime()+500000;
+     do {
+         s=TgGpuPanelSynchronize(a,visibility,&x);if(s!=STATUS_SUCCESS||x.Have||!d->Published)break;
+@@ -786,6 +1256,8 @@ NTSTATUS TgGpuDockSetVisibility(TG_GPU_ADAPTER *a,BOOLEAN visible)
+     }while(KeQueryInterruptTime()<deadline);
+     if(s==STATUS_SUCCESS&&x.Have)s=TgGpuDockFlip(a,&x.Flip,TRUE);
+     else if(s==STATUS_SUCCESS&&d->Pending.Address)s=STATUS_IO_TIMEOUT;
++    TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
++    TgGpuRecordValue("DockSourceVisible",effective?1:0);
+     unlock(&d->Gate);return s;
+ }
+ NTSTATUS TgGpuDockControlVblank(TG_GPU_ADAPTER *a)
+diff --git a/tegra-x1-wddm/windows/dock.h b/tegra-x1-wddm/windows/dock.h
+index 03969f88940..c20435b1948 100644
+--- a/tegra-x1-wddm/windows/dock.h
++++ b/tegra-x1-wddm/windows/dock.h
+@@ -42,15 +42,32 @@ typedef struct _TG_GPU_DOCK {
+     ULONG RequestIoctl,ExpectedToken,Sequence,Token,Epoch,Lanes,BlockedEpoch;
+     NTSTATUS LastStatus;
+     volatile LONG Stopping,Selected,Published,NotifyReady,PanelHidden;
++    volatile LONG ConnectIndicated;
++    volatile LONG ActiveSource;
++    BOOLEAN VisSource0,VisSource1;
++    LONG DockFlipCalls;
++    LONG ChildIndicatedCount;
++    LONG QChildStatusCalls;
++    LONG EnumSawTarget1,EnumSawExternal,EnumPathsMax,EnumCount;
++    LONG IsSupExtCount,IsSupExtResult1;
++    LONG ValidateSeen,CommitSeen,SetTimingsSeen,SetTargetSeen;
++    NTSTATUS ValidateResultLast;
+     BOOLEAN Initialized,Reported,Connected,Notified,ClaimUncertain,Retiring,ProviderRejected;
+     BOOLEAN PanelReported,RailClaimed,PanelRestorePending;
+     BOOLEAN FailedEpoch,RecoverQuery,PowerSaved,DisconnectPending;
+     BOOLEAN CallbackMode;
+     LONG DpUp;
++    volatile LONG DockHpd,HpdProbed;
++    ULONGLONG HpdProbeTime,HpdReprobeInterval,ReqStartTime,DpCbTime;
++    volatile LONG DpCbCount,DpCbLastUp,GateFails;
++    ULONG RetireFails,ReqWaitMs;
+     ULONG DpStatus,DpEpoch;
+     ULONGLONG DpTime,DpRetryTime;
+     UCHAR SinkPower;
+     ULONG Target,ModeMask,EdidBytes,ActiveMode,DesiredMode,ProviderQueryFailures;
++    ULONG LinkFailures;
++    ULONGLONG LinkRetryAfter;
++    LONG TraceCache[64];
+     UCHAR Edid[TG_DOCK_EDID_BYTES];
+     TG_DOCK_FLIP Pending,Displayed;
+     struct tg_dock_clock Clock;
+@@ -61,16 +78,19 @@ typedef struct _TG_GPU_DOCK {
+ } TG_GPU_DOCK;
+ 
+ VOID TgGpuDockInitialize(struct _TG_GPU_ADAPTER *);
++void TgGpuDockTraceReset(struct _TG_GPU_ADAPTER *);
+ NTSTATUS TgGpuDockStart(struct _TG_GPU_ADAPTER *);
+ NTSTATUS TgGpuDockStop(struct _TG_GPU_ADAPTER *);
+ BOOLEAN TgGpuDockTarget(const struct _TG_GPU_ADAPTER *,ULONG);
+ ULONG TgGpuDockModes(struct _TG_GPU_ADAPTER *);
+ BOOLEAN TgGpuDockConnected(struct _TG_GPU_ADAPTER *);
++BOOLEAN TgGpuDockOnline(struct _TG_GPU_ADAPTER *);
++ULONG TgGpuDockWaitReady(struct _TG_GPU_ADAPTER *, ULONG timeout_ms);
+ NTSTATUS TgGpuDockDescriptor(struct _TG_GPU_ADAPTER *,PDXGK_DEVICE_DESCRIPTOR);
+ BOOLEAN TgGpuDockSignal(ULONG,D3DKMDT_VIDEO_SIGNAL_INFO *);
+ ULONG TgGpuDockSignalMode(const D3DKMDT_VIDEO_SIGNAL_INFO *);
+-NTSTATUS TgGpuDockSetTarget(struct _TG_GPU_ADAPTER *,ULONG Target,ULONG Mode,BOOLEAN Active);
+-NTSTATUS TgGpuDockSetVisibility(struct _TG_GPU_ADAPTER *,BOOLEAN);
++NTSTATUS TgGpuDockSetTarget(struct _TG_GPU_ADAPTER *,ULONG Target,ULONG Mode,BOOLEAN Active,ULONG Source);
++NTSTATUS TgGpuDockSetVisibility(struct _TG_GPU_ADAPTER *,ULONG Source,BOOLEAN);
+ NTSTATUS TgGpuDockFlip(struct _TG_GPU_ADAPTER *,const TG_DOCK_FLIP *,BOOLEAN Wait);
+ /* These two run in the existing display interrupt synchronization class. */
+ NTSTATUS TgGpuDockControlVblank(struct _TG_GPU_ADAPTER *);
+diff --git a/tegra-x1-wddm/windows/panel.c b/tegra-x1-wddm/windows/panel.c
+index 0cfaf8137a3..b777ae49c25 100644
+--- a/tegra-x1-wddm/windows/panel.c
++++ b/tegra-x1-wddm/windows/panel.c
+@@ -1,7 +1,9 @@
+-/* SPDX-License-Identifier: MIT */
++﻿/* SPDX-License-Identifier: MIT */
+ #include "adapter.h"
+ #include "allocation.h"
+ #include "../platform/t214_resources.h"
++extern void TgGpuRecordValue(const char *,long);
++extern BOOLEAN TgGpuQueryChildOptimistic(void);
+ 
+ const D3DKMDT_VIDEO_SIGNAL_INFO TgGpuPanelSignal = {
+     .VideoStandard = D3DKMDT_VSS_OTHER,
+@@ -82,6 +84,7 @@ static VOID quiesce_vblank(TG_GPU_ADAPTER *adapter)
+ NTSTATUS TgGpuPanelStart(TG_GPU_ADAPTER *adapter)
+ {
+     PAGED_CODE();
++    TgGpuRecordValue("KmdCanaryPanelStart",3919);
+     if (!adapter)
+         return STATUS_INVALID_PARAMETER;
+     if (adapter->Panel.Dc.owned)
+@@ -299,7 +302,19 @@ static NTSTATUS query_children(PVOID context, PDXGK_CHILD_DESCRIPTOR children, U
+         return STATUS_INVALID_PARAMETER;
+     if (!adapter->Panel.ChildReported)
+         return STATUS_DEVICE_NOT_READY;
+-    const ULONG count=adapter->Dock.Reported?2:1;
++    TgGpuRecordValue("KmdCanaryQueryChildren",3919);
++    TgGpuRecordValue("QChildRelations",1);
++    TgGpuRecordValue("QChildRelationsBytes",(long)bytes);
++    TgGpuRecordValue("BootTargetId",(long)adapter->Panel.Boot.TargetId);
++    TgGpuRecordValue("BootAcpiId",(long)adapter->Panel.Boot.AcpiId);
++    /* 39.17: fixed 2 children (s0=t0, s1=t1), matching StartDevice's
++     * *children=2 and the 84-byte OS buffer. t1 stays visible offline as an
++     * Interruptible child; QueryChildStatus reports Connected=0 until online. */
++    const BOOLEAN dock_ready = TgGpuDockOnline(adapter) || TgGpuDockConnected(adapter);
++    const ULONG count=2;
++    TgGpuRecordValue("QChildRelationsCount",(long)count);
++    TgGpuRecordValue("QChildRelationsDock",dock_ready?1:0);
++    TgGpuRecordValue("QChildRelationsCalls",(long)InterlockedCompareExchange(&adapter->Dock.QChildStatusCalls,0,0));
+     if (bytes < (count+1) * sizeof(*children))
+         return STATUS_BUFFER_TOO_SMALL;
+     RtlZeroMemory(children, (count+1) * sizeof(*children));
+@@ -311,14 +326,25 @@ static NTSTATUS query_children(PVOID context, PDXGK_CHILD_DESCRIPTOR children, U
+     children[0].AcpiUid = adapter->Panel.Boot.AcpiId;
+     if(count==2) {
+         children[1].ChildDeviceType=TypeVideoOutput;
+-        /* Passive AUX polling generates real connection-change indications.
+-         * This emulates interruptible HPD; no unassigned AUX IRQ is enabled. */
++        /* 39.17: AlwaysConnected was not the root cause (39.15/39.16 failed
++         * identically). Keep target1 Interruptible; OS queries QueryChildStatus
++         * and gets the truthful Connected value. */
+         children[1].ChildCapabilities.HpdAwareness=HpdAwarenessInterruptible;
+         children[1].ChildCapabilities.Type.VideoOutput.InterfaceTechnology=D3DKMDT_VOT_DISPLAYPORT_EXTERNAL;
+         children[1].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness=D3DKMDT_MOA_NONE;
+         children[1].ChildUid=adapter->Dock.Target;
+         InterlockedExchange(&adapter->Dock.NotifyReady,TRUE);
+     }
++    TgGpuRecordValue("QChildUid1", count==2?(long)children[1].ChildUid:-1);
++    /* 39.13: if relations are reported with target1 already connected, wake the
++     * poll thread so the second connected indication (39.11) is emitted now. */
++    if (count==2 && dock_ready &&
++        !InterlockedCompareExchange(&adapter->Dock.ConnectIndicated,0,0)) {
++        TgGpuRecordValue("QChildRelationsWake",1);
++        KeSetEvent(&adapter->Dock.Wake,IO_NO_INCREMENT,FALSE);
++    } else {
++        TgGpuRecordValue("QChildRelationsWake",0);
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -328,13 +354,55 @@ static NTSTATUS query_child_status(PVOID context, PDXGK_CHILD_STATUS status, BOO
+     UNREFERENCED_PARAMETER(nondestructive);
+     if (!adapter || !status)
+         return STATUS_INVALID_PARAMETER;
+-    if (!adapter->Panel.ChildReported)
++    LONG calls = InterlockedIncrement(&adapter->Dock.QChildStatusCalls);
++    TgGpuRecordValue("QChildStatusCalls", calls);
++    if (!adapter->Panel.ChildReported) {
++        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_DEVICE_NOT_READY);
+         return STATUS_DEVICE_NOT_READY;
+-    if (status->ChildUid != adapter->Panel.Boot.TargetId && !TgGpuDockTarget(adapter,status->ChildUid))
++    }
++    if (status->ChildUid != adapter->Panel.Boot.TargetId &&
++        status->ChildUid != adapter->Dock.Target && !TgGpuDockTarget(adapter,status->ChildUid)) {
++        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_INVALID_PARAMETER);
+         return STATUS_INVALID_PARAMETER;
+-    if (status->Type != StatusConnection)
++    }
++    if (status->Type != StatusConnection) {
++        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_NOT_SUPPORTED);
+         return STATUS_NOT_SUPPORTED;
+-    status->HotPlug.Connected = TgGpuDockTarget(adapter,status->ChildUid)?TgGpuDockConnected(adapter):TRUE;
++    }
++    /* F9.1/39.7: identify the dock target by UID first. Internal panel is
++     * disconnected only while PanelHidden. */
++    BOOLEAN dock_target = (status->ChildUid == adapter->Dock.Target &&
++        adapter->Dock.Target != adapter->Panel.Boot.TargetId) ||
++        TgGpuDockTarget(adapter,status->ChildUid);
++    const BOOLEAN dock_connected = TgGpuDockConnected(adapter);
++    /* 39.13: QChildOptimistic is a read-only config (never in the trace/reset
++     * list, KMD never writes it). Record under a separate trace name. It must
++     * NOT make an early query report Connected=TRUE before EDID: the default
++     * NOT_READY path is the only early response. */
++    BOOLEAN optimistic = TgGpuQueryChildOptimistic();
++    TgGpuRecordValue("QChildOptActive", optimistic ? 1 : 0);
++    TgGpuRecordValue("QChildStatusDockTarget",dock_target?1:0);
++    TgGpuRecordValue("QChildStatusTgDock",dock_connected?1:0);
++    TgGpuRecordValue("QChildStatusPanelHidden",InterlockedCompareExchange(&adapter->Dock.PanelHidden,0,0)?1:0);
++    TgGpuRecordValue("QChildStatus",1);
++    TgGpuRecordValue("QChildStatusUid",(long)status->ChildUid);
++    TgGpuRecordValue("QChildStatusType",(long)status->Type);
++    if (dock_target) {
++        /* 39.17 B4: Interruptible target1 must return SUCCESS + truthful
++         * Connected (1 online incl. HPD-independent fallback, 0 when no dock).
++         * Never NOT_READY here; QChildStatusEarly records the early case. */
++        TgGpuRecordValue("QChildStatusEarly", dock_connected ? 0 : 1);
++        status->HotPlug.Connected = dock_connected;
++    } else if (status->ChildUid == adapter->Panel.Boot.TargetId) {
++        TgGpuRecordValue("QChildStatusEarly",0);
++        status->HotPlug.Connected =
++            InterlockedCompareExchange(&adapter->Dock.PanelHidden,0,0)==0;
++    } else {
++        TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_INVALID_PARAMETER);
++        return STATUS_INVALID_PARAMETER;
++    }
++    TgGpuRecordValue("QChildStatusConnected",status->HotPlug.Connected?1:0);
++    TgGpuRecordValue("QChildStatusReturnStatus",(long)STATUS_SUCCESS);
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -344,6 +412,8 @@ static NTSTATUS query_device_descriptor(PVOID context, ULONG uid, PDXGK_DEVICE_D
+     PAGED_CODE();
+     if (!adapter || !descriptor)
+         return STATUS_INVALID_PARAMETER;
++    TgGpuRecordValue("QDevDesc",1);
++    TgGpuRecordValue("QDevDescUid",(long)uid);
+     if (!adapter->Panel.ChildReported)
+         return STATUS_DEVICE_NOT_READY;
+     if(TgGpuDockTarget(adapter,uid))return TgGpuDockDescriptor(adapter,descriptor);
+@@ -359,6 +429,8 @@ static NTSTATUS APIENTRY recommend_monitor_modes(HANDLE context, const DXGKARG_R
+     PAGED_CODE();
+     if (!adapter || !args || !args->pMonitorSourceModeSetInterface)
+         return STATUS_INVALID_PARAMETER;
++    TgGpuRecordValue("RecModes",1);
++    TgGpuRecordValue("RecModesTarget",(long)args->VideoPresentTargetId);
+     if (!adapter->Panel.ChildReported || (args->VideoPresentTargetId != adapter->Panel.Boot.TargetId &&
+         !TgGpuDockTarget(adapter,args->VideoPresentTargetId)))
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+diff --git a/tegra-x1-wddm/windows/panel_scanout.c b/tegra-x1-wddm/windows/panel_scanout.c
+index 2201db93afb..602ece25032 100644
+--- a/tegra-x1-wddm/windows/panel_scanout.c
++++ b/tegra-x1-wddm/windows/panel_scanout.c
+@@ -4,6 +4,7 @@
+ #include "diagnostic_events.h"
+ #include "panel_snapshot.h"
+ #include "../platform/t214_resources.h"
++extern void TgGpuRecordValue(const char *,long);
+ 
+ typedef struct _FLIP_ACTION {
+     TG_GPU_ADAPTER *Adapter;
+@@ -152,10 +153,23 @@ static NTSTATUS flip(TG_GPU_ADAPTER *adapter, TG_GPU_PANEL_FLIP scanout,
+ {
+     if(adapter->Dock.Selected) {
+         const struct tg_dp_mode *mode=tg_dp_mode(adapter->Dock.ActiveMode);
++        TgGpuRecordValue("DockFlipAddr",(long)scanout.Address);
++        TgGpuRecordValue("DockFlipVisibleIn",scanout.Visible?1:0);
++        TgGpuRecordValue("DockFlipStorageW",(long)scanout.Storage.width);
++        TgGpuRecordValue("DockFlipStorageH",(long)scanout.Storage.height);
++        TgGpuRecordValue("DockFlipStoragePitch",(long)scanout.Storage.pitch);
++        TgGpuRecordValue("DockFlipModeW",mode?(long)mode->width:-1);
++        TgGpuRecordValue("DockFlipModeH",mode?(long)mode->height:-1);
++        TgGpuRecordValue("DockFlipSource",(long)InterlockedCompareExchange(&adapter->Dock.ActiveSource,0,0));
+         if(scanout.Address && (!mode || scanout.Rotation!=TG_T214_DC_IDENTITY ||
+            scanout.Storage.rotation!=D3DDDI_ROTATION_IDENTITY ||
+            scanout.Storage.width!=mode->width || scanout.Storage.height!=mode->height ||
+-           scanout.Storage.pitch!=mode->width*4))return STATUS_DEVICE_NOT_READY;
++           scanout.Storage.pitch!=mode->width*4)) {
++            TgGpuRecordValue("DockFlipReject",1);
++            TgGpuRecordValue("DockFlipLastResult",(long)STATUS_DEVICE_NOT_READY);
++            return STATUS_DEVICE_NOT_READY;
++        }
++        TgGpuRecordValue("DockFlipReject",0);
+         TG_DOCK_FLIP d={.Address=scanout.Address,.PresentId=scanout.PresentId,
+             .Pitch=mode?mode->width*4:0,.Visible=scanout.Visible,.Format=scanout.Format,
+             .SharedPrimaryTransition=shared_primary_transition};
+@@ -257,7 +271,7 @@ static struct tg_gpu_panel_storage binding_storage(const TG_GPU_PRIMARY_ALLOCATI
+ static NTSTATUS APIENTRY set_primary(HANDLE context, const DXGKARG_SETVIDPNSOURCEADDRESS *args)
+ {
+     TG_GPU_ADAPTER *adapter = context;
+-    if (!adapter || !args || args->VidPnSourceId != 0)
++    if (!adapter || !args || (args->VidPnSourceId != 0 && args->VidPnSourceId != 1))
+         return STATUS_INVALID_PARAMETER;
+     if (args->Flags.FlipImmediate || args->Flags.FlipStereo || args->ContextCount > 1)
+         return STATUS_NOT_SUPPORTED;
+@@ -323,7 +337,7 @@ static NTSTATUS APIENTRY set_primary_mpo(HANDLE context,
+     DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 *args)
+ {
+     TG_GPU_ADAPTER *adapter = context;
+-    if (!adapter || !args || args->VidPnSourceId != 0 || args->PlaneCount > 1 ||
++    if (!adapter || !args || (args->VidPnSourceId != 0 && args->VidPnSourceId != 1) || args->PlaneCount > 1 ||
+         (args->PlaneCount && (!args->ppPlanes || !args->ppPlanes[0])))
+         return STATUS_INVALID_PARAMETER;
+     args->OutputFlags.Value = 0;
+@@ -375,7 +389,7 @@ static NTSTATUS APIENTRY get_mpo_caps(HANDLE context, DXGKARG_GETMULTIPLANEOVERL
+     TG_GPU_ADAPTER *adapter = context;
+     if (!adapter || !args)
+         return STATUS_INVALID_PARAMETER;
+-    if (args->VidPnSourceId != 0)
++    if (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+     if (!adapter->Panel.Dc.owned)
+         return STATUS_DEVICE_NOT_READY;
+@@ -689,7 +703,7 @@ static NTSTATUS APIENTRY set_pointer_position(HANDLE context, const DXGKARG_SETP
+     PAGED_CODE();
+     if (!context || !args)
+         return STATUS_INVALID_PARAMETER;
+-    if (args->VidPnSourceId != 0)
++    if (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+     return args->Flags.Visible ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
+ }
+@@ -699,7 +713,7 @@ static NTSTATUS APIENTRY set_pointer_shape(HANDLE context, const DXGKARG_SETPOIN
+     PAGED_CODE();
+     if (!context || !args)
+         return STATUS_INVALID_PARAMETER;
+-    if (args->VidPnSourceId != 0)
++    if (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+     return STATUS_NOT_IMPLEMENTED;
+ }
+diff --git a/tegra-x1-wddm/windows/panel_vidpn.c b/tegra-x1-wddm/windows/panel_vidpn.c
+index f7d9ec0e280..700ee7d0832 100644
+--- a/tegra-x1-wddm/windows/panel_vidpn.c
++++ b/tegra-x1-wddm/windows/panel_vidpn.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: MIT */
+ #include "adapter.h"
+ #include "diagnostic_events.h"
++extern void TgGpuRecordValue(const char *,long);
+ 
+ typedef struct _PANEL_PATH {
+     const DXGK_VIDPN_INTERFACE *VidPn;
+@@ -26,8 +27,12 @@ static const D3DKMDT_WIRE_FORMAT_AND_PREFERENCE panel_wire_format = {
+     .Rgb = D3DKMDT_BITS_PER_COMPONENT_08,
+ };
+ 
+-static NTSTATUS acquire_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn, PANEL_PATH *path)
++/* Find one path by target in a (possibly multi-path) functional VidPn: both
++ * SetTimingsFromVidPn and the F12 multi-path DDIs carry multiple paths. */
++static NTSTATUS acquire_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
++    D3DDDI_VIDEO_PRESENT_TARGET_ID target, PANEL_PATH *path, BOOLEAN *found)
+ {
++    *found = FALSE;
+     if (!vidpn)
+         return STATUS_SUCCESS;
+     const DXGKRNL_INTERFACE *dxgk = &adapter->Engine.Dxgk;
+@@ -42,18 +47,98 @@ static NTSTATUS acquire_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn, PANE
+         return status;
+     SIZE_T count = 0;
+     status = path->Topology->pfnGetNumPaths(path->Handle, &count);
+-    if (!NT_SUCCESS(status) || count == 0)
++    if (!NT_SUCCESS(status))
++        return status;
++    const D3DKMDT_VIDPN_PRESENT_PATH *current = NULL;
++    status = path->Topology->pfnAcquireFirstPathInfo(path->Handle, &current);
++    while (NT_SUCCESS(status) && current) {
++        if (current->VidPnTargetId == target) {
++            path->Path = current;
++            *found = TRUE;
++            return STATUS_SUCCESS;
++        }
++        const D3DKMDT_VIDPN_PRESENT_PATH *next = NULL;
++        status = path->Topology->pfnAcquireNextPathInfo(path->Handle, current, &next);
++        (VOID)path->Topology->pfnReleasePathInfo(path->Handle, current);
++        current = next;
++    }
++    return NT_SUCCESS(status) ? STATUS_SUCCESS : status;
++}
++
++/* F12: acquire every path in a topology (up to max) so IsSupported/Enum/
++ * ValidateCommit can reason about multi-path topologies instead of rejecting
++ * count!=1 before seeing the targets. Release with release_all_paths(). */
++static NTSTATUS acquire_all_paths(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
++    PANEL_PATH *paths, ULONG max, ULONG *count)
++{
++    *count = 0;
++    if (!vidpn)
++        return STATUS_SUCCESS;
++    const DXGKRNL_INTERFACE *dxgk = &adapter->Engine.Dxgk;
++    if (!dxgk->DxgkCbQueryVidPnInterface)
++        return STATUS_DEVICE_NOT_READY;
++    const DXGK_VIDPN_INTERFACE *api = NULL;
++    D3DKMDT_HVIDPNTOPOLOGY topo = NULL;
++    const DXGK_VIDPNTOPOLOGY_INTERFACE *topo_api = NULL;
++    NTSTATUS status = dxgk->DxgkCbQueryVidPnInterface(vidpn,
++        DXGK_VIDPN_INTERFACE_VERSION_V1, &api);
++    if (!NT_SUCCESS(status))
++        return status;
++    status = api->pfnGetTopology(vidpn, &topo, &topo_api);
++    if (!NT_SUCCESS(status))
++        return status;
++    SIZE_T num = 0;
++    status = topo_api->pfnGetNumPaths(topo, &num);
++    if (!NT_SUCCESS(status))
+         return status;
+-    if (count != 1)
++    if (num > max)
+         return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+-    return path->Topology->pfnAcquireFirstPathInfo(path->Handle, &path->Path);
++    if (!num)
++        return STATUS_SUCCESS;
++    const D3DKMDT_VIDPN_PRESENT_PATH *current = NULL;
++    status = topo_api->pfnAcquireFirstPathInfo(topo, &current);
++    for (ULONG i = 0; NT_SUCCESS(status) && current && i < num; ++i) {
++        paths[i].VidPn = api;
++        paths[i].Topology = topo_api;
++        paths[i].Handle = topo;
++        paths[i].Path = current;
++        *count = i + 1;
++        if (i + 1 < num) {
++            const D3DKMDT_VIDPN_PRESENT_PATH *next = NULL;
++            status = topo_api->pfnAcquireNextPathInfo(topo, current, &next);
++            current = next;
++        } else {
++            current = NULL;
++        }
++    }
++    if (!NT_SUCCESS(status) || *count != num) {
++        for (ULONG i = 0; i < *count; ++i)
++            if (paths[i].Path)
++                (VOID)paths[i].Topology->pfnReleasePathInfo(paths[i].Handle, paths[i].Path);
++        *count = 0;
++        return NT_SUCCESS(status) ? STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY : status;
++    }
++    return STATUS_SUCCESS;
++}
++
++static void release_all_paths(PANEL_PATH *paths, ULONG count)
++{
++    for (ULONG i = 0; i < count; ++i) {
++        if (paths[i].Path && paths[i].Topology)
++            (VOID)paths[i].Topology->pfnReleasePathInfo(paths[i].Handle, paths[i].Path);
++        paths[i].Path = NULL;
++    }
+ }
+ 
+ static bool supported_path(const TG_GPU_ADAPTER *adapter, const D3DKMDT_VIDPN_PRESENT_PATH *path)
+ {
+     const D3DKMDT_VIDPN_PRESENT_PATH_TRANSFORMATION *x = &path->ContentTransformation;
+     const BOOLEAN external=TgGpuDockTarget(adapter,path->VidPnTargetId);
+-    return path->VidPnSourceId == 0 && (path->VidPnTargetId == adapter->Panel.Boot.TargetId || external) &&
++    /* F12.1/39.5: Windows external-only / second-screen can place the external
++     * target on source1 (source0 remapped to internal). Accept source0 or
++     * source1 for the external target; internal target0 remains source0 only. */
++    return (path->VidPnSourceId == 0 || (external && path->VidPnSourceId == 1)) &&
++        (path->VidPnTargetId == adapter->Panel.Boot.TargetId || external) &&
+         (x->Scaling == D3DKMDT_VPPS_IDENTITY || x->Scaling == D3DKMDT_VPPS_UNPINNED ||
+          x->Scaling == D3DKMDT_VPPS_NOTSPECIFIED || x->Scaling == D3DKMDT_VPPS_UNINITIALIZED) &&
+         ((x->Rotation >= D3DKMDT_VPPR_IDENTITY &&
+@@ -117,11 +202,11 @@ static bool is_native_target(const D3DKMDT_VIDEO_SIGNAL_INFO *signal)
+ }
+ 
+ static NTSTATUS pinned_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn,
+-    BOOLEAN external,enum panel_mode_state *state)
++    D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id, BOOLEAN external,enum panel_mode_state *state)
+ {
+     const DXGK_VIDPNSOURCEMODESET_INTERFACE *modes;
+     D3DKMDT_HVIDPNSOURCEMODESET set;
+-    NTSTATUS status = api->pfnAcquireSourceModeSet(vidpn, 0, &set, &modes);
++    NTSTATUS status = api->pfnAcquireSourceModeSet(vidpn, source_id, &set, &modes);
+     if (!NT_SUCCESS(status))
+         return status;
+     const D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
+@@ -160,11 +245,11 @@ static NTSTATUS pinned_target(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vi
+ }
+ 
+ static NTSTATUS add_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn,
+-    D3DDDIFORMAT format,ULONG mask)
++    D3DDDI_VIDEO_PRESENT_SOURCE_ID source_id, D3DDDIFORMAT format, ULONG mask, BOOLEAN native)
+ {
+     const DXGK_VIDPNSOURCEMODESET_INTERFACE *modes;
+     D3DKMDT_HVIDPNSOURCEMODESET set;
+-    NTSTATUS status = api->pfnCreateNewSourceModeSet(vidpn, 0, &set, &modes);
++    NTSTATUS status = api->pfnCreateNewSourceModeSet(vidpn, source_id, &set, &modes);
+     if (!NT_SUCCESS(status))
+         return status;
+     /* CDD enumerates A8R8G8B8 for a 32-bit GDI desktop. The firmware may
+@@ -172,7 +257,7 @@ static NTSTATUS add_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn
+     const D3DDDIFORMAT formats[] = {format, D3DDDIFMT_A8R8G8B8};
+     const UINT count = format == D3DDDIFMT_A8R8G8B8 ? 1 : 2;
+     for (UINT selection=0;selection<=2&&NT_SUCCESS(status);++selection) {
+-      if(mask?!(mask&selection)||!selection:selection!=0)continue;
++      if(selection==0 ? !native : !(mask&selection))continue;
+       D3DKMDT_VIDEO_SIGNAL_INFO signal=TgGpuPanelSignal;
+       if(selection)TgGpuDockSignal(selection,&signal);
+       for (UINT i = 0; i < count; ++i) {
+@@ -197,11 +282,9 @@ static NTSTATUS add_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn
+       }
+     }
+     if (NT_SUCCESS(status)) {
+-        status = api->pfnAssignSourceModeSet(vidpn, 0, set);
+-        /* Assign consumes the set after validating its arguments. */
+-        if (status != STATUS_GRAPHICS_INVALID_VIDPN &&
+-            status != STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE &&
+-            status != STATUS_GRAPHICS_INVALID_VIDPN_SOURCEMODESET)
++        status = api->pfnAssignSourceModeSet(vidpn, source_id, set);
++        /* Assign consumes the set only on success; release on every failure. */
++        if (NT_SUCCESS(status))
+             return status;
+     }
+     (VOID)api->pfnReleaseSourceModeSet(vidpn, set);
+@@ -232,61 +315,374 @@ static NTSTATUS add_target(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn
+     }
+     if (NT_SUCCESS(status)) {
+         status = api->pfnAssignTargetModeSet(vidpn, target, set);
+-        if (status != STATUS_GRAPHICS_INVALID_VIDPN &&
+-            status != STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET &&
+-            status != STATUS_GRAPHICS_INVALID_VIDPN_TARGETMODESET)
++        /* Assign consumes the set only on success; release on every failure. */
++        if (NT_SUCCESS(status))
+             return status;
+     }
+     (VOID)api->pfnReleaseTargetModeSet(vidpn, set);
+     return status;
+ }
+ 
++/* Recommendation-mode mode sets: one preferred mode, explicitly pinned.
++ * D3DKMDT_VIDPN_*_MODE::Id is assigned at pfnCreateNewModeInfo time; pfnAddMode
++ * consumes the mode info on success, so the ID is saved before adding and then
++ * used with pfnPinMode. */
++static NTSTATUS add_pinned_source(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn,
++    ULONG mask)
++{
++    const DXGK_VIDPNSOURCEMODESET_INTERFACE *modes;
++    D3DKMDT_HVIDPNSOURCEMODESET set;
++    D3DKMDT_VIDPN_SOURCE_MODE *mode;
++    NTSTATUS status = api->pfnCreateNewSourceModeSet(vidpn, 0, &set, &modes);
++    if (!NT_SUCCESS(status))
++        return status;
++    status = modes->pfnCreateNewModeInfo(set, &mode);
++    if (!NT_SUCCESS(status)) {
++        (VOID)api->pfnReleaseSourceModeSet(vidpn, set);
++        return status;
++    }
++    const ULONG selection = (mask & 2) ? 2 : (mask & 1) ? 1 : 0;
++    D3DKMDT_VIDEO_SIGNAL_INFO signal = TgGpuPanelSignal;
++    if (selection)
++        TgGpuDockSignal(selection, &signal);
++    mode->Type = D3DKMDT_RMT_GRAPHICS;
++    mode->Format.Graphics = (D3DKMDT_GRAPHICS_RENDERING_FORMAT){
++        .PrimSurfSize = signal.ActiveSize,
++        .VisibleRegionSize = signal.ActiveSize,
++        .Stride = signal.ActiveSize.cx * 4,
++        .PixelFormat = D3DDDIFMT_A8R8G8B8,
++        .ColorBasis = D3DKMDT_CB_SRGB,
++        .PixelValueAccessMode = D3DKMDT_PVAM_DIRECT,
++    };
++    const D3DKMDT_VIDEO_PRESENT_SOURCE_MODE_ID id = mode->Id;
++    status = modes->pfnAddMode(set, mode);
++    if (!NT_SUCCESS(status)) {
++        (VOID)modes->pfnReleaseModeInfo(set, mode);
++        (VOID)api->pfnReleaseSourceModeSet(vidpn, set);
++        return status;
++    }
++    status = modes->pfnPinMode(set, id);
++    if (NT_SUCCESS(status))
++        status = api->pfnAssignSourceModeSet(vidpn, 0, set);
++    if (NT_SUCCESS(status))
++        return status;
++    (VOID)api->pfnReleaseSourceModeSet(vidpn, set);
++    return status;
++}
++
++static NTSTATUS add_pinned_target(const DXGK_VIDPN_INTERFACE *api, D3DKMDT_HVIDPN vidpn,
++    D3DDDI_VIDEO_PRESENT_TARGET_ID target, ULONG mask)
++{
++    const DXGK_VIDPNTARGETMODESET_INTERFACE *modes;
++    D3DKMDT_HVIDPNTARGETMODESET set;
++    D3DKMDT_VIDPN_TARGET_MODE *mode;
++    NTSTATUS status = api->pfnCreateNewTargetModeSet(vidpn, target, &set, &modes);
++    if (!NT_SUCCESS(status))
++        return status;
++    status = modes->pfnCreateNewModeInfo(set, &mode);
++    if (!NT_SUCCESS(status)) {
++        (VOID)api->pfnReleaseTargetModeSet(vidpn, set);
++        return status;
++    }
++    const ULONG selection = (mask & 2) ? 2 : (mask & 1) ? 1 : 0;
++    mode->VideoSignalInfo = TgGpuPanelSignal;
++    if (selection)
++        TgGpuDockSignal(selection, &mode->VideoSignalInfo);
++    mode->WireFormatAndPreference = panel_wire_format;
++    mode->Preference = D3DKMDT_MP_PREFERRED;
++    const D3DKMDT_VIDEO_PRESENT_TARGET_MODE_ID id = mode->Id;
++    status = modes->pfnAddMode(set, mode);
++    if (!NT_SUCCESS(status)) {
++        (VOID)modes->pfnReleaseModeInfo(set, mode);
++        (VOID)api->pfnReleaseTargetModeSet(vidpn, set);
++        return status;
++    }
++    status = modes->pfnPinMode(set, id);
++    if (NT_SUCCESS(status))
++        status = api->pfnAssignTargetModeSet(vidpn, target, set);
++    if (NT_SUCCESS(status))
++        return status;
++    (VOID)api->pfnReleaseTargetModeSet(vidpn, set);
++    return status;
++}
++
++/* F12: validate external path modes. require_pinned is true at CommitVidPn
++ * (inherited=false) and false in IsSupported/Enum. */
++static NTSTATUS validate_external_modes(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
++    const PANEL_PATH *path, BOOLEAN require_pinned, ULONG *mode_id,
++    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation)
++{
++    TgGpuRecordValue("IsSupExt", 1);
++    TgGpuRecordValue("IsSupExtCount",(long)InterlockedIncrement(&adapter->Dock.IsSupExtCount));
++    TgGpuRecordValue("IsSupExtReqPinned", require_pinned ? 1 : 0);
++    if (!supported_path(adapter, path->Path)) {
++        TgGpuRecordValue("IsSupExtPerPath", 0);
++        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    }
++    TgGpuRecordValue("IsSupExtPerPath", 1);
++    const D3DDDI_VIDEO_PRESENT_TARGET_ID target = path->Path->VidPnTargetId;
++    enum panel_mode_state source = PanelModeUnpinned, target_mode = PanelModeUnpinned;
++    NTSTATUS status = pinned_source(path->VidPn, vidpn, path->Path->VidPnSourceId, TRUE, &source);
++    if (!NT_SUCCESS(status))
++        source = PanelModeUnpinned; /* shared source0 may be internal/pinned elsewhere */
++    status = pinned_target(path->VidPn, vidpn, target, TRUE, &target_mode);
++    if (!NT_SUCCESS(status)) {
++        TgGpuRecordValue("IsSupExtStatus", (long)status);
++        return status;
++    }
++    ULONG mask = TgGpuDockModes(adapter);
++    TgGpuRecordValue("IsSupExtSrc", (long)source);
++    TgGpuRecordValue("IsSupExtTgt", (long)target_mode);
++    TgGpuRecordValue("IsSupExtSrcPinned", source != PanelModeUnpinned ? 1 : 0);
++    TgGpuRecordValue("IsSupExtTgtPinned", target_mode != PanelModeUnpinned ? 1 : 0);
++    TgGpuRecordValue("IsSupExtMask", (long)mask);
++
++    /* 39.17: Clone/Extend are rejected by topology before this. External-only
++     * must use a real external source layout: Unpinned, or a pinned dock mode
++     * consistent with the target. Native/Unsupported source modes (e.g. the
++     * portrait internal 720x1280) are rejected; DC B cannot output 720x1280. */
++    if (target_mode == PanelModeUnsupported || !mask ||
++        (target_mode != PanelModeUnpinned && !(mask & dock_mode(target_mode)))) {
++        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    }
++    if (require_pinned && target_mode == PanelModeUnpinned) {
++        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    }
++    if (source == PanelModeNative || source == PanelModeUnsupported) {
++        TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    }
++    if (source != PanelModeUnpinned) {
++        if (!(mask & dock_mode(source)) ||
++            (target_mode != PanelModeUnpinned && source != target_mode)) {
++            TgGpuRecordValue("IsSupExtStatus", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++            return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++        }
++    }
++    if (mode_id)
++        *mode_id = target_mode == PanelModeUnpinned ? 0 : dock_mode(target_mode);
++    if (rotation)
++        *rotation = path_rotation(path->Path);
++    InterlockedExchange(&adapter->Dock.IsSupExtResult1,1);
++    TgGpuRecordValue("IsSupExtResult1",1);
++    TgGpuRecordValue("IsSupExtStatus", 0);
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS validate_internal_modes(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
++    const PANEL_PATH *path, BOOLEAN require_pinned)
++{
++    if (!supported_path(adapter, path->Path))
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    enum panel_mode_state source, target;
++    NTSTATUS status = pinned_source(path->VidPn, vidpn, path->Path->VidPnSourceId, FALSE, &source);
++    if (NT_SUCCESS(status))
++        status = pinned_target(path->VidPn, vidpn, path->Path->VidPnTargetId, FALSE, &target);
++    if (!NT_SUCCESS(status))
++        return status;
++    if (source == PanelModeUnsupported || target == PanelModeUnsupported)
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    if (source != PanelModeUnpinned && target != PanelModeUnpinned && source != target)
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    if (require_pinned && (source == PanelModeUnpinned || target == PanelModeUnpinned))
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS update_path_support(const DXGKARG_ENUMVIDPNCOFUNCMODALITY *args,
++    const PANEL_PATH *path, BOOLEAN external,
++    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation)
++{
++    D3DKMDT_VIDPN_PRESENT_PATH update = *path->Path;
++    /* 39.6: report transform support unconditionally. Previously, when the
++     * current rotation was fixed (identity/90/180/270) the RotationSupport
++     * block was skipped, so Windows saw only the current rotation and greyed
++     * out Settings resolution/rotation. Internal target now always advertises
++     * identity+90+180+270 (+Offset0); external remains identity only. This
++     * applies to every EnumPivot type, including SCALING/ROTATION pivots. */
++    update.ContentTransformation.ScalingSupport =
++        (D3DKMDT_VIDPN_PRESENT_PATH_SCALING_SUPPORT){.Identity = 1};
++    update.ContentTransformation.RotationSupport = external
++        ? (D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT){.Identity = 1, .Offset0 = 1}
++        : (D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT){.Identity = 1, .Rotate90 = 1,
++            .Rotate180 = 1, .Rotate270 = 1, .Offset0 = 1};
++    const ULONG rot_bits = (external ? 0x1u : 0xFu);
++    TgGpuRecordValue("RotSupport", (long)rot_bits);
++    TgGpuRecordValue("PathRot", (long)rotation);
++    TgGpuRecordValue("EnumPivot", (long)args->EnumPivotType);
++    TgGpuRecordValue("EnumPivotTarget",
++        (args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET ||
++         args->EnumPivotType == D3DKMDT_EPT_SCALING ||
++         args->EnumPivotType == D3DKMDT_EPT_ROTATION)
++        ? (long)args->EnumPivot.VidPnTargetId : -1);
++    return path->Topology->pfnUpdatePathSupportInfo(path->Handle, &update);
++}
++
++/* 39.17 topology classification (see OSENUM audit):
++ *   Internal = s0->t0 only; External = external-only (s1->t1 or valid s0->t1);
++ *   Extend = s0->t0 + s1->t1; Clone = s0->t0 + s0->t1.
++ * Clone is NOT external-only: with one source it is a clone and the external
++ * DC cannot scan the portrait internal source. Extend is rejected too because
++ * the hardware has only one active output (SetTimings forbids >1 active). */
++enum panel_topology { PT_Internal=0, PT_External=1, PT_Extend=2, PT_Clone=3, PT_Invalid=4 };
++static enum panel_topology classify_topology(TG_GPU_ADAPTER *adapter,
++    const PANEL_PATH *paths, ULONG count)
++{
++    BOOLEAN internal_seen=FALSE, external_seen=FALSE;
++    ULONG internal_src=0, external_src=0;
++    if(count>2)return PT_Invalid;
++    if(count==0)return PT_Internal;
++    for(ULONG i=0;i<count;++i) {
++        const D3DKMDT_VIDPN_PRESENT_PATH *p=paths[i].Path;
++        if(TgGpuDockTarget(adapter,p->VidPnTargetId)) {
++            if(external_seen)return PT_Invalid;
++            external_seen=TRUE; external_src=p->VidPnSourceId;
++        } else if(p->VidPnTargetId==adapter->Panel.Boot.TargetId) {
++            if(internal_seen)return PT_Invalid;
++            internal_seen=TRUE; internal_src=p->VidPnSourceId;
++        } else return PT_Invalid;
++    }
++    if(external_seen&&!internal_seen)return PT_External;
++    if(internal_seen&&!external_seen)return internal_src==0?PT_Internal:PT_Invalid;
++    if(internal_src==0&&external_src==0)return PT_Clone;
++    if(internal_src==0&&external_src==1)return PT_Extend;
++    return PT_Invalid;
++}
++
+ static NTSTATUS APIENTRY is_supported(HANDLE context, DXGKARG_ISSUPPORTEDVIDPN *args)
+ {
+     TG_GPU_ADAPTER *adapter = context;
+     PAGED_CODE();
+     if (!adapter || !args)
+         return STATUS_INVALID_PARAMETER;
++    TgGpuRecordValue("IsSupVidPn", 1);
+     args->IsVidPnSupported = FALSE;
++    TgGpuRecordValue("IsSupVidPnResult", 0);
++    TgGpuRecordValue("IsSupResult", 0);
+     if (!adapter->Panel.Dc.owned)
+         return STATUS_DEVICE_NOT_READY;
+-    PANEL_PATH path = {0};
+-    NTSTATUS status = acquire_path(adapter, args->hDesiredVidPn, &path);
+-    if (status == STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY)
++    TgGpuRecordValue("IsSupVidPnPaths", 0);
++    TgGpuRecordValue("IsSupVidPnTargets", 0);
++    TgGpuRecordValue("IsSupVidPnSrc0", -1);
++    TgGpuRecordValue("IsSupVidPnSrc1", -1);
++    TgGpuRecordValue("IsSupVidPnActive0", -1);
++    TgGpuRecordValue("IsSupVidPnActive1", -1);
++    PANEL_PATH paths[2] = {0};
++    ULONG count = 0;
++    NTSTATUS status = acquire_all_paths(adapter, args->hDesiredVidPn, paths, 2, &count);
++    TgGpuRecordValue("IsSupVidPnPaths", (long)count);
++    /* IsSupVidPnReason / IsSupReason: 0=ok, 1=count>2/invalid topology,
++     * 2=bad source, 3=bad target, 4=duplicate target, 5=external validate,
++     * 6=internal validate, 7=reserved, 8=source1 on internal target,
++     * 9=acquire error, 10=Clone (s0->t0+s0->t1), 11=Extend unsupported,
++     * 12=invalid topology. */
++    ULONG reason = 0;
++    if (status == STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY) {
++        TgGpuRecordValue("IsSupVidPnReason", 1);
++        TgGpuRecordValue("IsSupReason", 1);
+         return STATUS_SUCCESS;
+-    if (!NT_SUCCESS(status))
++    }
++    if (!NT_SUCCESS(status)) {
++        TgGpuRecordValue("IsSupVidPnReason", 9);
++        TgGpuRecordValue("IsSupReason", 9);
+         return status;
+-    if (!path.Path) {
+-        args->IsVidPnSupported = TRUE; /* No output is a valid topology. */
++    }
++    if (!count) {
++        args->IsVidPnSupported = TRUE;
++        TgGpuRecordValue("IsSupTopology", PT_Internal);
++        TgGpuRecordValue("IsSupVidPnReason", 0);
++        TgGpuRecordValue("IsSupReason", 0);
++        TgGpuRecordValue("IsSupVidPnResult", 1);
++        TgGpuRecordValue("IsSupResult", 1);
+         return STATUS_SUCCESS;
+     }
+ 
+-    if (supported_path(adapter, path.Path)) {
+-        enum panel_mode_state source, target;
+-        BOOLEAN external=TgGpuDockTarget(adapter,path.Path->VidPnTargetId);
+-        status = pinned_source(path.VidPn, args->hDesiredVidPn, external,&source);
+-        if (NT_SUCCESS(status))
+-            status = pinned_target(path.VidPn, args->hDesiredVidPn, path.Path->VidPnTargetId, external,&target);
+-        if (NT_SUCCESS(status))
+-            args->IsVidPnSupported = source != PanelModeUnsupported &&
+-                target != PanelModeUnsupported &&
+-                (source==PanelModeUnpinned||target==PanelModeUnpinned||source==target) &&
+-                (!external||((source==PanelModeUnpinned||(TgGpuDockModes(adapter)&dock_mode(source)))&&
+-                             (target==PanelModeUnpinned||(TgGpuDockModes(adapter)&dock_mode(target)))&&TgGpuDockModes(adapter)));
++    BOOLEAN supported = TRUE;
++    ULONG external_index = 0;
++    D3DDDI_VIDEO_PRESENT_TARGET_ID targets[2] = {0};
++    ULONG rotations[2] = {0}, scalings[2] = {0};
++    D3DDDI_VIDEO_PRESENT_SOURCE_ID sources[2] = {0};
++    for (ULONG i = 0; i < count; ++i) {
++        const D3DKMDT_VIDPN_PRESENT_PATH *path = paths[i].Path;
++        targets[i] = path->VidPnTargetId;
++        sources[i] = path->VidPnSourceId;
++        rotations[i] = (ULONG)path->ContentTransformation.Rotation;
++        scalings[i] = (ULONG)path->ContentTransformation.Scaling;
++        const BOOLEAN external = TgGpuDockTarget(adapter, path->VidPnTargetId);
++        if (path->VidPnTargetId != adapter->Panel.Boot.TargetId && !external) {
++            supported = FALSE; if (!reason) reason = 3;
++        } else if (external) {
++            if (path->VidPnSourceId != 0 && path->VidPnSourceId != 1) {
++                supported = FALSE; if (!reason) reason = 2;
++            }
++            external_index = i;
++        } else {
++            if (path->VidPnSourceId != 0) {
++                supported = FALSE; if (!reason) reason = 8;
++            }
++        }
++        for (ULONG j = 0; j < i; ++j)
++            if (targets[j] == targets[i]) {
++                supported = FALSE; if (!reason) reason = 4;
++            }
+     }
+-    NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
+-    return NT_SUCCESS(status) ? release : status;
++    const enum panel_topology topo = classify_topology(adapter, paths, count);
++    TgGpuRecordValue("IsSupTopology", (long)topo);
++    TgGpuRecordValue("IsSupVidPnTargets", (long)(targets[0] | (count > 1 ? (targets[1] << 8) : 0)));
++    TgGpuRecordValue("IsSupVidPnTarget0", (long)targets[0]);
++    TgGpuRecordValue("IsSupVidPnTarget1", count > 1 ? (long)targets[1] : -1);
++    TgGpuRecordValue("IsSupVidPnSrc0", (long)sources[0]);
++    TgGpuRecordValue("IsSupVidPnSrc1", count > 1 ? (long)sources[1] : -1);
++    TgGpuRecordValue("IsSupVidPnRot0", (long)rotations[0]);
++    TgGpuRecordValue("IsSupVidPnRot1", count > 1 ? (long)rotations[1] : -1);
++    TgGpuRecordValue("IsSupVidPnScale0", (long)scalings[0]);
++    TgGpuRecordValue("IsSupVidPnScale1", count > 1 ? (long)scalings[1] : -1);
++
++    if (supported) {
++        if (topo == PT_Clone) {
++            /* s0->t0 + s0->t1 = Clone; external DC cannot scan the portrait
++             * internal source. Reject with reason 10 (was the 57 probes). */
++            supported = FALSE; reason = 10;
++        } else if (topo == PT_Extend) {
++            /* s0->t0 + s1->t1 = Extend needs 2 active paths; hardware/SetTimings
++             * supports only one active. Reject with reason 11. */
++            supported = FALSE; reason = 11;
++        } else if (topo == PT_External) {
++            if (!NT_SUCCESS(validate_external_modes(adapter,
++                    args->hDesiredVidPn, &paths[external_index], FALSE, NULL, NULL))) {
++                supported = FALSE; reason = 5;
++            }
++        } else if (topo == PT_Internal) {
++            if (!NT_SUCCESS(validate_internal_modes(adapter,
++                    args->hDesiredVidPn, &paths[0], FALSE))) {
++                supported = FALSE; reason = 6;
++            }
++        } else {
++            supported = FALSE; reason = 12;
++        }
++    }
++    args->IsVidPnSupported = supported;
++    TgGpuRecordValue("IsSupVidPnReason", (long)reason);
++    TgGpuRecordValue("IsSupReason", (long)reason);
++    TgGpuRecordValue("IsSupVidPnResult", (long)args->IsVidPnSupported);
++    TgGpuRecordValue("IsSupResult", (long)args->IsVidPnSupported);
++    release_all_paths(paths, count);
++    return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS APIENTRY query_hardware_capability(HANDLE context, DXGKARG_QUERYVIDPNHWCAPABILITY *args)
+ {
+     const TG_GPU_ADAPTER *adapter = context;
+     PAGED_CODE();
++    TgGpuRecordValue("QHwCaps", 1);
+     if (!adapter || !args || !args->hFunctionalVidPn)
+         return STATUS_INVALID_PARAMETER;
+     if (!adapter->Panel.Dc.owned)
+         return STATUS_DEVICE_NOT_READY;
+-    if (args->SourceId != 0)
++    if (args->SourceId != 0 && args->SourceId != 1)
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+     if (args->TargetId != adapter->Panel.Boot.TargetId && !TgGpuDockTarget(adapter,args->TargetId))
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+@@ -302,102 +698,270 @@ static NTSTATUS APIENTRY enumerate_modes(HANDLE context, const DXGKARG_ENUMVIDPN
+     PAGED_CODE();
+     if (!adapter || !args)
+         return STATUS_INVALID_PARAMETER;
++    TgGpuRecordValue("EnumCofunc", 1);
++    TgGpuRecordValue("EnumCount",(long)InterlockedIncrement(&adapter->Dock.EnumCount));
+     if (!adapter->Panel.Dc.owned)
+         return STATUS_DEVICE_NOT_READY;
+     D3DKMDT_HVIDPN vidpn = args->hConstrainingVidPn;
+-    PANEL_PATH path = {0};
+-    NTSTATUS status = acquire_path(adapter, vidpn, &path);
+-    if (!NT_SUCCESS(status) || !path.Path)
++    PANEL_PATH paths[2] = {0};
++    ULONG count = 0;
++    NTSTATUS status = acquire_all_paths(adapter, vidpn, paths, 2, &count);
++    TgGpuRecordValue("EnumPaths", (long)count);
++    { ULONG oldmax=adapter->Dock.EnumPathsMax;
++      while(count>oldmax&&InterlockedCompareExchange(&adapter->Dock.EnumPathsMax,(LONG)count,(LONG)oldmax)!= (LONG)oldmax)
++          oldmax=adapter->Dock.EnumPathsMax;
++      TgGpuRecordValue("EnumPathsMax",(long)adapter->Dock.EnumPathsMax); }
++    TgGpuRecordValue("EnumResult", (long)status);
++    if (!NT_SUCCESS(status) || !count) {
++        release_all_paths(paths, count);
+         return status;
+-    D3DDDI_VIDEO_PRESENT_TARGET_ID target = path.Path->VidPnTargetId;
+-    if (!supported_path(adapter, path.Path)) {
+-        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+-        goto done;
+     }
+ 
+-    enum panel_mode_state source_mode, target_mode;
+-    BOOLEAN external=TgGpuDockTarget(adapter,target);
+-    status = pinned_source(path.VidPn, vidpn, external,&source_mode);
+-    if (NT_SUCCESS(status))
+-        status = pinned_target(path.VidPn, vidpn, target, external,&target_mode);
+-    if (!NT_SUCCESS(status))
+-        goto done;
+-    const D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation = path.Path->ContentTransformation.Rotation;
+-    if (source_mode == PanelModeUnsupported || target_mode == PanelModeUnsupported) {
+-        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+-        goto done;
++    ULONG external_index = 0, internal_index = 0;
++    BOOLEAN external_seen = FALSE, internal_seen = FALSE;
++    for (ULONG i = 0; i < count; ++i) {
++        if (TgGpuDockTarget(adapter, paths[i].Path->VidPnTargetId)) {
++            external_seen = TRUE; external_index = i;
++        } else {
++            internal_seen = TRUE; internal_index = i;
++        }
+     }
+-    ULONG mask=external?TgGpuDockModes(adapter):0;
+-    if(external) {
+-        if(source_mode!=PanelModeUnpinned)mask&=dock_mode(source_mode);
+-        if(target_mode!=PanelModeUnpinned)mask&=dock_mode(target_mode);
+-        if(!mask){status=STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;goto done;}
+-    }
+-
+-    const bool source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
+-        args->EnumPivot.VidPnSourceId == 0;
+-    const bool target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
+-        args->EnumPivot.VidPnTargetId == target;
+-    if (source_mode == PanelModeUnpinned && !source_pivot)
+-        status = add_source(path.VidPn, vidpn, adapter->Panel.Boot.ColorFormat,mask);
+-    if (NT_SUCCESS(status) && target_mode == PanelModeUnpinned && !target_pivot)
+-        status = add_target(path.VidPn, vidpn, target,mask);
+-    if (!NT_SUCCESS(status))
+-        goto done;
+-
+-    D3DKMDT_VIDPN_PRESENT_PATH update = *path.Path;
+-    const bool path_pivot = (args->EnumPivotType == D3DKMDT_EPT_SCALING ||
+-        args->EnumPivotType == D3DKMDT_EPT_ROTATION) &&
+-        args->EnumPivot.VidPnSourceId == 0 && args->EnumPivot.VidPnTargetId == target;
+-    if (args->EnumPivotType != D3DKMDT_EPT_SCALING || !path_pivot)
+-        update.ContentTransformation.ScalingSupport =
+-            (D3DKMDT_VIDPN_PRESENT_PATH_SCALING_SUPPORT){.Identity = 1};
+-    if (!fixed_rotation(rotation) &&
+-        (args->EnumPivotType != D3DKMDT_EPT_ROTATION || !path_pivot)) {
+-        update.ContentTransformation.RotationSupport =
+-            (D3DKMDT_VIDPN_PRESENT_PATH_ROTATION_SUPPORT){.Identity = 1,
+-                .Rotate90 = !external, .Rotate180 = !external, .Rotate270 = !external, .Offset0 = 1};
++    for (ULONG i = 0; i < count; ++i) {
++        if (TgGpuDockTarget(adapter, paths[i].Path->VidPnTargetId)) {
++            InterlockedExchange(&adapter->Dock.EnumSawTarget1,1);
++            InterlockedExchange(&adapter->Dock.EnumSawExternal,1);
++        }
+     }
+-    status = path.Topology->pfnUpdatePathSupportInfo(path.Handle, &update);
+-done:
+-    {
+-        NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
+-        return NT_SUCCESS(status) ? release : status;
++    const enum panel_topology topo = classify_topology(adapter, paths, count);
++    TgGpuRecordValue("EnumTopology", (long)topo);
++    const LONG enum_t1 = external_seen ? (long)paths[external_index].Path->VidPnTargetId : -1;
++    TgGpuRecordValue("EnumSawTarget1",(long)adapter->Dock.EnumSawTarget1);
++    TgGpuRecordValue("EnumSawExternal",(long)adapter->Dock.EnumSawExternal);
++    TgGpuRecordValue("EnumTarget0", (long)paths[0].Path->VidPnTargetId);
++    /* 39.17: EnumTarget1 means the external target when present (not paths[1]).
++     * External-only has one path (s1->t1): EnumPaths=1, EnumTarget1=1,
++     * EnumTarget=1. Clone/Extend are not enumerated for target1. */
++    TgGpuRecordValue("EnumTarget1", enum_t1);
++    TgGpuRecordValue("EnumSrc0", (long)paths[0].Path->VidPnSourceId);
++    TgGpuRecordValue("EnumSrc1", count > 1 ? (long)paths[1].Path->VidPnSourceId : -1);
++    TgGpuRecordValue("EnumPivot", (long)args->EnumPivotType);
++    TgGpuRecordValue("EnumPivotTarget",
++        (args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET ||
++         args->EnumPivotType == D3DKMDT_EPT_SCALING ||
++         args->EnumPivotType == D3DKMDT_EPT_ROTATION)
++        ? (long)args->EnumPivot.VidPnTargetId : -1);
++    TgGpuRecordValue("PathRot0", (long)path_rotation(paths[0].Path));
++    TgGpuRecordValue("PathRot1", count > 1 ? (long)path_rotation(paths[1].Path) : -1);
++    TgGpuRecordValue("RotSupport0", (long)(TgGpuDockTarget(adapter, paths[0].Path->VidPnTargetId) ? 0x1 : 0xF));
++    TgGpuRecordValue("RotSupport1", count > 1
++        ? (long)(TgGpuDockTarget(adapter, paths[1].Path->VidPnTargetId) ? 0x1 : 0xF) : -1);
++    ULONG enum_target = (topo==PT_External)?(ULONG)enum_t1:0;
++    if (topo == PT_Clone || topo == PT_Extend || topo == PT_Invalid) {
++        TgGpuRecordValue("EnumTarget", (long)enum_target);
++        TgGpuRecordValue("EnumResult", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++        release_all_paths(paths, count);
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    }
++
++    if (external_seen) {
++        PANEL_PATH *ext = &paths[external_index];
++        enum_target = ext->Path->VidPnTargetId;
++        const D3DDDI_VIDEO_PRESENT_SOURCE_ID ext_source = ext->Path->VidPnSourceId;
++        const BOOLEAN ext_source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
++            args->EnumPivot.VidPnSourceId == ext_source;
++        enum panel_mode_state source_mode, target_mode;
++        status = pinned_source(ext->VidPn, vidpn, ext_source, TRUE, &source_mode);
++        if (NT_SUCCESS(status))
++            status = pinned_target(ext->VidPn, vidpn, enum_target, TRUE, &target_mode);
++        ULONG dock_mask = TgGpuDockModes(adapter);
++        if (NT_SUCCESS(status) && dock_mask) {
++            if (source_mode != PanelModeUnpinned) dock_mask &= dock_mode(source_mode);
++            if (target_mode != PanelModeUnpinned) dock_mask &= dock_mode(target_mode);
++        }
++        if (!NT_SUCCESS(status) || !dock_mask || target_mode == PanelModeUnsupported ||
++            source_mode == PanelModeUnsupported || source_mode == PanelModeNative) {
++            status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++        } else {
++            /* 39.17: external-only source must be Unpinned or a dock-mode match
++             * (strict source rule, same as validate_external_modes). */
++            BOOLEAN include_internal = FALSE;
++            enum panel_mode_state internal_source = PanelModeUnsupported;
++            enum panel_mode_state internal_target = PanelModeUnsupported;
++            if (internal_seen) {
++                PANEL_PATH *in = &paths[internal_index];
++                if (NT_SUCCESS(pinned_source(in->VidPn, vidpn, in->Path->VidPnSourceId, FALSE, &internal_source)) &&
++                    NT_SUCCESS(pinned_target(in->VidPn, vidpn, in->Path->VidPnTargetId, FALSE, &internal_target)) &&
++                    internal_source != PanelModeUnsupported && internal_target != PanelModeUnsupported)
++                    include_internal = TRUE;
++            }
++            const BOOLEAN target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
++                args->EnumPivot.VidPnTargetId == enum_target;
++            if (source_mode == PanelModeUnpinned && !ext_source_pivot)
++                status = add_source(ext->VidPn, vidpn, ext_source,
++                    adapter->Panel.Boot.ColorFormat, dock_mask, include_internal);
++            if (NT_SUCCESS(status) && target_mode == PanelModeUnpinned && !target_pivot)
++                status = add_target(ext->VidPn, vidpn, enum_target, dock_mask);
++            if (NT_SUCCESS(status) && include_internal) {
++                PANEL_PATH *in = &paths[internal_index];
++                const BOOLEAN in_source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
++                    args->EnumPivot.VidPnSourceId == in->Path->VidPnSourceId;
++                const BOOLEAN in_target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
++                    args->EnumPivot.VidPnTargetId == in->Path->VidPnTargetId;
++                if (internal_source == PanelModeUnpinned && !in_source_pivot)
++                    status = add_source(in->VidPn, vidpn, in->Path->VidPnSourceId,
++                        adapter->Panel.Boot.ColorFormat, 0, TRUE);
++                if (NT_SUCCESS(status) && internal_target == PanelModeUnpinned && !in_target_pivot)
++                    status = add_target(in->VidPn, vidpn, in->Path->VidPnTargetId, 0);
++                if (NT_SUCCESS(status))
++                    status = update_path_support(args, in, FALSE, path_rotation(in->Path));
++                if (NT_SUCCESS(status))
++                    TgGpuRecordValue("EnumInternalTarget", (long)in->Path->VidPnTargetId);
++            }
++            if (NT_SUCCESS(status))
++                status = update_path_support(args, ext, TRUE, path_rotation(ext->Path));
++        }
++    } else if (internal_seen && count == 1) {
++        PANEL_PATH *in = &paths[internal_index];
++        enum_target = in->Path->VidPnTargetId;
++        const D3DDDI_VIDEO_PRESENT_SOURCE_ID in_source = in->Path->VidPnSourceId;
++        const BOOLEAN source_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE &&
++            args->EnumPivot.VidPnSourceId == in_source;
++        enum panel_mode_state source_mode, target_mode;
++        status = pinned_source(in->VidPn, vidpn, in_source, FALSE, &source_mode);
++        if (NT_SUCCESS(status))
++            status = pinned_target(in->VidPn, vidpn, enum_target, FALSE, &target_mode);
++        if (!NT_SUCCESS(status) || source_mode == PanelModeUnsupported ||
++            target_mode == PanelModeUnsupported) {
++            status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++        } else {
++            const BOOLEAN target_pivot = args->EnumPivotType == D3DKMDT_EPT_VIDPNTARGET &&
++                args->EnumPivot.VidPnTargetId == enum_target;
++            if (source_mode == PanelModeUnpinned && !source_pivot)
++                status = add_source(in->VidPn, vidpn, in_source,
++                    adapter->Panel.Boot.ColorFormat, 0, TRUE);
++            if (NT_SUCCESS(status) && target_mode == PanelModeUnpinned && !target_pivot)
++                status = add_target(in->VidPn, vidpn, enum_target, 0);
++            if (NT_SUCCESS(status))
++                status = update_path_support(args, in, FALSE, path_rotation(in->Path));
++        }
++    } else {
++        status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+     }
++    TgGpuRecordValue("EnumTarget", (long)enum_target);
++    TgGpuRecordValue("EnumResult", (long)status);
++    release_all_paths(paths, count);
++    return status;
+ }
+ 
+ static NTSTATUS validate_commit(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
+     bool inherited, bool *attached, D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation,
+-    ULONG *target_uid,ULONG *mode_id)
++    ULONG *target_uid,ULONG *mode_id,ULONG *source_id)
++{
++    *attached = false;
++    *mode_id = 0;
++    *source_id = 0;
++    *target_uid = adapter->Dock.Selected ? adapter->Dock.Target : adapter->Panel.Boot.TargetId;
++    if (rotation)
++        *rotation = D3DKMDT_VPPR_IDENTITY;
++    TgGpuRecordValue("ValidatePaths", 0);
++    TgGpuRecordValue("ValidateResult", 0);
++    PANEL_PATH paths[2] = {0};
++    ULONG count = 0;
++    NTSTATUS status = acquire_all_paths(adapter, vidpn, paths, 2, &count);
++    TgGpuRecordValue("ValidatePaths", (long)count);
++    if (!NT_SUCCESS(status) || !count) {
++        if (NT_SUCCESS(status)) {
++            TgGpuRecordValue("ValidateTopology", PT_Internal);
++            TgGpuRecordValue("ValidateResult", (long)STATUS_SUCCESS);
++            release_all_paths(paths, count);
++            return STATUS_SUCCESS;
++        }
++        TgGpuRecordValue("ValidateResult", (long)status);
++        return status;
++    }
++
++    const enum panel_topology topo = classify_topology(adapter, paths, count);
++    TgGpuRecordValue("ValidateTopology", (long)topo);
++    if (topo != PT_Internal && topo != PT_External) {
++        /* Clone (s0->t0+s0->t1) / Extend (s0->t0+s1->t1) / invalid: reject. */
++        TgGpuRecordValue("ValidateResult", (long)STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY);
++        release_all_paths(paths, count);
++        return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    }
++    ULONG external_index = 0;
++    for (ULONG i = 0; i < count; ++i) {
++        const D3DKMDT_VIDPN_PRESENT_PATH *p = paths[i].Path;
++        if (TgGpuDockTarget(adapter, p->VidPnTargetId)) {
++            external_index = i;
++        }
++    }
++    if (topo == PT_External) {
++        PANEL_PATH *ext = &paths[external_index];
++        *attached = true;
++        *target_uid = ext->Path->VidPnTargetId;
++        *source_id = ext->Path->VidPnSourceId;
++        TgGpuRecordValue("ValidateTarget", (long)*target_uid);
++        TgGpuRecordValue("ValidateExternal", 1);
++        status = validate_external_modes(adapter, vidpn, ext, !inherited, mode_id, rotation);
++    } else {
++        PANEL_PATH *in = &paths[0];
++        *attached = true;
++        *target_uid = in->Path->VidPnTargetId;
++        *source_id = in->Path->VidPnSourceId;
++        TgGpuRecordValue("ValidateTarget", (long)*target_uid);
++        TgGpuRecordValue("ValidateExternal", 0);
++        status = validate_internal_modes(adapter, vidpn, in, !inherited);
++        if (NT_SUCCESS(status) && rotation)
++            *rotation = path_rotation(in->Path);
++    }
++    TgGpuRecordValue("ValidateResult", (long)status);
++    release_all_paths(paths, count);
++    return status;
++}
++
++/* Validate the path for one target in a possibly multi-path VidPn, using the
++ * same rules as validate_commit() but without requiring a single-path
++ * topology. Returns attached=false when that target has no path. */
++static NTSTATUS validate_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
++    D3DDDI_VIDEO_PRESENT_TARGET_ID target, bool inherited, bool *attached,
++    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation, ULONG *mode_id)
+ {
+     PANEL_PATH path = {0};
+-    NTSTATUS status = acquire_path(adapter, vidpn, &path);
++    BOOLEAN found = FALSE;
++    *attached = false;
++    *mode_id = 0;
++    *rotation = D3DKMDT_VPPR_IDENTITY;
++    if (!adapter)
++        return STATUS_INVALID_PARAMETER;
++    NTSTATUS status = acquire_target_path(adapter, vidpn, target, &path, &found);
+     if (!NT_SUCCESS(status))
+         return status;
+-    *attached = path.Path != NULL;
+-    *mode_id=0;
+-    *target_uid=*attached?path.Path->VidPnTargetId:
+-        adapter->Dock.Selected?adapter->Dock.Target:adapter->Panel.Boot.TargetId;
+-    if (rotation)
+-        *rotation = *attached ? path_rotation(path.Path) : D3DKMDT_VPPR_IDENTITY;
+-    if (!*attached)
++    if (!found)
+         return STATUS_SUCCESS;
+-
++    *attached = true;
++    const BOOLEAN external = TgGpuDockTarget(adapter, target);
+     if (!supported_path(adapter, path.Path)) {
+         status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++    } else if (external) {
++        /* 39.7: external target validation is target/mode-centric; a source0
++         * pinned to the internal native mode is allowed (shared-source form).
++         * SetTimings may carry an unpinned target mode (mode_id=0 falls back to
++         * the preferred dock mode in TgGpuDockSetTarget). */
++        status = validate_external_modes(adapter, vidpn, &path, FALSE, mode_id, rotation);
+     } else {
+-        enum panel_mode_state source, target;
+-        BOOLEAN external=TgGpuDockTarget(adapter,*target_uid);
+-        status = pinned_source(path.VidPn, vidpn, external,&source);
++        enum panel_mode_state source, target_mode;
++        status = pinned_source(path.VidPn, vidpn, path.Path->VidPnSourceId, FALSE, &source);
+         if (NT_SUCCESS(status))
+-            status = pinned_target(path.VidPn, vidpn, path.Path->VidPnTargetId, external,&target);
++            status = pinned_target(path.VidPn, vidpn, target, FALSE, &target_mode);
+         if (NT_SUCCESS(status) && (source == PanelModeUnsupported ||
+-            target == PanelModeUnsupported ||
+-            (source!=PanelModeUnpinned&&target!=PanelModeUnpinned&&source!=target) ||
+-            ((!inherited||external) && (source == PanelModeUnpinned || target == PanelModeUnpinned)) ||
+-            (external&&!(TgGpuDockModes(adapter)&dock_mode(target)))))
++            target_mode == PanelModeUnsupported ||
++            (source != PanelModeUnpinned && target_mode != PanelModeUnpinned && source != target_mode) ||
++            (!inherited && (source == PanelModeUnpinned || target_mode == PanelModeUnpinned))))
+             status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+-        if(NT_SUCCESS(status)&&external)*mode_id=dock_mode(target);
++        if (NT_SUCCESS(status)) {
++            *rotation = path_rotation(path.Path);
++            *mode_id = 0;
++        }
+     }
+     NTSTATUS release = path.Topology->pfnReleasePathInfo(path.Handle, path.Path);
+     return NT_SUCCESS(status) ? release : status;
+@@ -406,13 +970,86 @@ static NTSTATUS validate_commit(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
+ static NTSTATUS APIENTRY recommend_functional(HANDLE context,
+     const DXGKARG_RECOMMENDFUNCTIONALVIDPN *args)
+ {
++    TG_GPU_ADAPTER *adapter = context;
++    D3DKMDT_HVIDPN vidpn;
++    const DXGKRNL_INTERFACE *dxgk;
++    const DXGK_VIDPN_INTERFACE *api = NULL;
++    D3DKMDT_HVIDPNTOPOLOGY topo = NULL;
++    const DXGK_VIDPNTOPOLOGY_INTERFACE *topoApi = NULL;
++    D3DKMDT_VIDPN_PRESENT_PATH *path = NULL;
++    ULONG target, mask;
++    NTSTATUS s;
+     PAGED_CODE();
+-    if (!context || !args)
++    if (!adapter || !args || !args->hRecommendedFunctionalVidPn)
+         return STATUS_INVALID_PARAMETER;
+-    /* DxgKrnl builds the initial topology from the single panel and the
+-     * preferred modes enumerated by the child and cofunctional DDIs.
+-     */
+-    return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
++
++    /* F2: only a real user/hotkey request while docked may recommend the dock.
++     * FIRMWARE means "describe the inherited state"; UNINITIALIZED and the
++     * undocked case keep build37's known-good NO_RECOMMENDED answer. */
++    TgGpuRecordValue("DockRecFvp", 0);
++    TgGpuRecordValue("DockRecFvpReason", (long)args->RequestReason);
++    mask = TgGpuDockModes(adapter);
++    ULONG dock_target = adapter->Dock.Target;
++    BOOLEAN dock = (mask != 0) && TgGpuDockTarget(adapter, dock_target);
++    TgGpuRecordValue("DockRecFvpDock", dock ? 1 : 0);
++    TgGpuRecordValue("DockRecFvpTarget", (long)(dock ? dock_target : adapter->Panel.Boot.TargetId));
++    TgGpuRecordValue("DockRecFvpMask", (long)mask);
++    if (!adapter->Panel.Dc.owned) {
++        TgGpuRecordValue("DockRecFvpStatus", (long)STATUS_DEVICE_NOT_READY);
++        return STATUS_DEVICE_NOT_READY;
++    }
++    if (!dock || (args->RequestReason != DXGK_RFVR_HOTKEY &&
++                  args->RequestReason != DXGK_RFVR_USERMODE)) {
++        TgGpuRecordValue("DockRecFvpStatus", (long)STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN);
++        return STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN;
++    }
++
++    /* F3: a functional VidPn is one with a path and pinned modes. Add the path
++     * first, then assign one pinned preferred mode to each end. */
++    vidpn = args->hRecommendedFunctionalVidPn;
++    target = dock_target;
++    TgGpuRecordValue("DockRecFvp", 1);
++    TgGpuRecordValue("DockRecFvpStep", 1);
++    dxgk = &adapter->Engine.Dxgk;
++    if (!dxgk->DxgkCbQueryVidPnInterface) {
++        TgGpuRecordValue("DockRecFvpStatus", (long)STATUS_DEVICE_NOT_READY);
++        return STATUS_DEVICE_NOT_READY;
++    }
++    s = dxgk->DxgkCbQueryVidPnInterface(vidpn, DXGK_VIDPN_INTERFACE_VERSION_V1, &api);
++    if (!NT_SUCCESS(s)) { TgGpuRecordValue("DockRecFvpStatus", (long)s); return s; }
++    s = api->pfnGetTopology(vidpn, &topo, &topoApi);
++    if (!NT_SUCCESS(s)) { TgGpuRecordValue("DockRecFvpStatus", (long)s); return s; }
++    s = topoApi->pfnCreateNewPathInfo(topo, &path);
++    if (!NT_SUCCESS(s)) { TgGpuRecordValue("DockRecFvpStatus", (long)s); return s; }
++    path->VidPnSourceId = 0;
++    path->VidPnTargetId = (D3DDDI_VIDEO_PRESENT_TARGET_ID)target;
++    path->ImportanceOrdinal = D3DKMDT_VPPI_PRIMARY;
++    path->Content = D3DKMDT_VPPC_GRAPHICS;
++    path->VidPnTargetColorBasis = D3DKMDT_CB_SRGB;
++    path->VidPnTargetColorCoeffDynamicRanges = (D3DKMDT_COLOR_COEFF_DYNAMIC_RANGES){8, 8, 8, 0};
++    path->ContentTransformation.Scaling = D3DKMDT_VPPS_IDENTITY;
++    path->ContentTransformation.ScalingSupport.Identity = TRUE;
++    path->ContentTransformation.Rotation = D3DKMDT_VPPR_IDENTITY;
++    path->ContentTransformation.RotationSupport.Identity = TRUE;
++    path->ContentTransformation.RotationSupport.Offset0 = TRUE;
++    path->CopyProtection.CopyProtectionType = D3DKMDT_VPPMT_NOPROTECTION;
++    path->CopyProtection.CopyProtectionSupport.NoProtection = TRUE;
++    path->GammaRamp.Type = D3DDDI_GAMMARAMP_DEFAULT;
++    s = topoApi->pfnAddPath(topo, path);
++    if (!NT_SUCCESS(s)) {
++        (VOID)topoApi->pfnReleasePathInfo(topo, path);
++        TgGpuRecordValue("DockRecFvpStatus", (long)s);
++        return s;
++    }
++    TgGpuRecordValue("DockRecFvpStep", 2);
++    s = add_pinned_source(api, vidpn, mask);
++    if (!NT_SUCCESS(s)) { TgGpuRecordValue("DockRecFvpStatus", (long)s); return s; }
++    TgGpuRecordValue("DockRecFvpStep", 3);
++    s = add_pinned_target(api, vidpn, target, mask);
++    if (!NT_SUCCESS(s)) { TgGpuRecordValue("DockRecFvpStatus", (long)s); return s; }
++    TgGpuRecordValue("DockRecFvpStep", 4);
++    TgGpuRecordValue("DockRecFvpStatus", 0);
++    return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS commit_vidpn_impl(HANDLE context, const DXGKARG_COMMITVIDPN *args)
+@@ -423,75 +1060,123 @@ static NTSTATUS commit_vidpn_impl(HANDLE context, const DXGKARG_COMMITVIDPN *arg
+         return STATUS_INVALID_PARAMETER;
+     if (args->AffectedVidPnSourceId != 0 && args->AffectedVidPnSourceId != D3DDDI_ID_ALL)
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
++    TgGpuRecordValue("CommitPoweredOff",(long)args->Flags.PathPoweredOff);
++    InterlockedExchange(&adapter->Dock.CommitSeen,1);
++    TgGpuRecordValue("CommitSeen",1);
+     bool attached;
+-    ULONG target,mode;
++    ULONG target,mode,source;
+     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation;
+-    NTSTATUS status = validate_commit(adapter, args->hFunctionalVidPn, false, &attached, &rotation,&target,&mode);
++    NTSTATUS status = validate_commit(adapter, args->hFunctionalVidPn, false, &attached, &rotation,&target,&mode,&source);
++    InterlockedExchange(&adapter->Dock.ValidateSeen,1);
++    adapter->Dock.ValidateResultLast=status;
++    TgGpuRecordValue("ValidateSeen",1);
++    TgGpuRecordValue("ValidateResultLast",(long)status);
+     if (!NT_SUCCESS(status))
+         return status;
+     /* DSI timings do not rotate. SetVidPnSourceAddress programs the bound
+      * primary's dimensions/pitch/orientation atomically, before or after this
+      * modeset. Never reinterpret a previous primary using the new path angle. */
+-    status = TgGpuDockSetTarget(adapter,target,mode,attached && !args->Flags.PathPoweredOff);
++    status = TgGpuDockSetTarget(adapter,target,mode,attached && !args->Flags.PathPoweredOff,source);
+     if (NT_SUCCESS(status))
+         adapter->Panel.PathRotation = rotation;
+     return status;
+ }
+ 
++enum { TgGpuLinkConfigurationFailed = 13 };
++static void fill_timing_result(DXGK_SET_TIMING_PATH_INFO *path, NTSTATUS status)
++{
++    path->OutputFlags = 0;
++    path->TargetState = (DXGK_CONNECTION_CHANGE){
++        .ConnectionChangeId = (ULONGLONG)InterlockedIncrement64(&timing_change_id),
++        .TargetId = path->VidPnTargetId,
++        .ConnectionStatus = NT_SUCCESS(status) ? TgGpuLinkConfigurationSucceeded
++                                               : TgGpuLinkConfigurationFailed,
++    };
++    /* NONE / SEAMLESS / NONE; these UINT8 enum values are C++-only too. */
++    path->DiagnosticInfo = 0x00ffffff;
++}
++
+ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *args)
+ {
+     TG_GPU_ADAPTER *adapter = context;
+     PAGED_CODE();
+-    if (!adapter || !args || !args->pResultsFlags || args->SetFlags.Value || args->PathCount > 1 ||
++    if (!adapter || !args || !args->pResultsFlags || args->SetFlags.Value ||
+         (args->PathCount && !args->pSetTimingPathInfo))
+         return STATUS_INVALID_PARAMETER;
+     args->pResultsFlags->Value = 0;
++    InterlockedExchange(&adapter->Dock.SetTimingsSeen,1);
++    TgGpuRecordValue("SetTimingsSeen",1);
++    TgGpuRecordValue("set_timings", 1);
++    TgGpuRecordValue("SetTimingsPathCount", (long)args->PathCount);
+     if (!args->PathCount)
+         return STATUS_SUCCESS;
+-    DXGK_SET_TIMING_PATH_INFO *path = args->pSetTimingPathInfo;
+-    if (path->VidPnTargetId != adapter->Panel.Boot.TargetId && !TgGpuDockTarget(adapter,path->VidPnTargetId))
+-        return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
+-    if (path->Input.SyncLockGroup || path->Input.SyncLockStyle)
+-        return STATUS_NOT_SUPPORTED;
+ 
+-    bool attached = false;
+-    ULONG target=path->VidPnTargetId,mode=0;
+-    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation = adapter->Panel.PathRotation;
+-    if (path->Input.Active) {
+-        D3DKMDT_WIRE_FORMAT_AND_PREFERENCE selected = path->SelectedWireFormat;
+-        selected.Preference = 0; /* The OS reserves preference in this callback. */
+-        if (!path->Input.PreserveInherited && (selected.Value != panel_wire_format.Value ||
+-            path->OutputWireColorSpace != D3DDDI_OUTPUT_WIRE_COLOR_SPACE_G22_P709))
+-            return STATUS_INVALID_PARAMETER;
++    /* F1: an internal<->external switch is a two-path SetTimings: the old path
++     * is deactivated and the new path activated. Only one active path is
++     * legal (one source), all inactive paths are deactivated first, and every
++     * path gets a complete result record. */
++    ULONG active_count = 0, active_target = 0, active_source = 0;
++    TgGpuRecordValue("SetTimingsSrc0", args->PathCount ? (long)(TgGpuDockTarget(adapter,args->pSetTimingPathInfo[0].VidPnTargetId)?1u:0u) : -1);
++    TgGpuRecordValue("SetTimingsSrc1", args->PathCount > 1 ? (long)(TgGpuDockTarget(adapter,args->pSetTimingPathInfo[1].VidPnTargetId)?1u:0u) : -1);
++    for (ULONG i = 0; i < args->PathCount; ++i) {
++        DXGK_SET_TIMING_PATH_INFO *p = &args->pSetTimingPathInfo[i];
++        if (p->VidPnTargetId != adapter->Panel.Boot.TargetId &&
++            !TgGpuDockTarget(adapter, p->VidPnTargetId))
++            return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_TARGET;
++        if (p->Input.SyncLockGroup || p->Input.SyncLockStyle)
++            return STATUS_NOT_SUPPORTED;
++        for (ULONG j = 0; j < i; ++j)
++            if (args->pSetTimingPathInfo[j].VidPnTargetId == p->VidPnTargetId)
++                return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++        if (p->Input.Active) {
++            ++active_count;
++            active_target = p->VidPnTargetId;
++            active_source = TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u;
++            if (active_count > 1)
++                return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++        }
++    }
++    TgGpuRecordValue("SetTimingsActiveCount", (long)active_count);
++    TgGpuRecordValue("SetTimingsActiveTarget", (long)active_target);
++    TgGpuRecordValue("SetTimingsActiveSource", (long)active_source);
+ 
+-        NTSTATUS status = validate_commit(adapter, args->hFunctionalVidPn,
+-            path->Input.PreserveInherited != 0, &attached, &rotation,&target,&mode);
+-        if (!NT_SUCCESS(status))
+-            return status;
+-        if (!attached && !path->Input.PreserveInherited)
+-            return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+-        if(attached&&target!=path->VidPnTargetId)return STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
+-        if(!attached&&TgGpuDockTarget(adapter,path->VidPnTargetId))return STATUS_NOT_SUPPORTED;
++    NTSTATUS status = STATUS_SUCCESS;
++    /* Deactivate every inactive path before activating the new one. */
++    for (ULONG i = 0; i < args->PathCount && NT_SUCCESS(status); ++i) {
++        DXGK_SET_TIMING_PATH_INFO *p = &args->pSetTimingPathInfo[i];
++        if (p->Input.Active)
++            continue;
++        status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, 0, FALSE, TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u);
++        TgGpuRecordValue("SetTimingsDeactivateStatus", (long)status);
+     }
+-    NTSTATUS status = TgGpuDockSetTarget(adapter,path->VidPnTargetId,mode,path->Input.Active != 0);
+-    if (NT_SUCCESS(status)) {
+-        /* This modeset replaces CommitVidPn. Remember the accepted path for
+-         * later UpdateActiveVidPnPresentPath calls, without reinterpreting
+-         * the current scanout. PreserveInherited may supply no new path. */
+-        if (attached)
+-            adapter->Panel.PathRotation = rotation;
+-        path->OutputFlags = 0;
+-        /* SetTimings completes synchronously. DxgKrnl requires a nonzero
+-         * change ID and a link-configuration result even when the DDI itself
+-         * returns success. One sequence keeps IDs unique across targets. */
+-        path->TargetState = (DXGK_CONNECTION_CHANGE){
+-            .ConnectionChangeId = (ULONGLONG)InterlockedIncrement64(&timing_change_id),
+-            .TargetId = path->VidPnTargetId,
+-            .ConnectionStatus = TgGpuLinkConfigurationSucceeded,
+-        };
+-        /* NONE / SEAMLESS / NONE; these UINT8 enum values are C++-only too. */
+-        path->DiagnosticInfo = 0x00ffffff;
++    if (NT_SUCCESS(status) && active_count) {
++        DXGK_SET_TIMING_PATH_INFO *p = &args->pSetTimingPathInfo[0];
++        for (ULONG i = 0; i < args->PathCount; ++i)
++            if (args->pSetTimingPathInfo[i].Input.Active) { p = &args->pSetTimingPathInfo[i]; break; }
++        D3DKMDT_WIRE_FORMAT_AND_PREFERENCE selected = p->SelectedWireFormat;
++        selected.Preference = 0; /* The OS reserves preference in this callback. */
++        if (!p->Input.PreserveInherited && (selected.Value != panel_wire_format.Value ||
++            p->OutputWireColorSpace != D3DDDI_OUTPUT_WIRE_COLOR_SPACE_G22_P709)) {
++            status = STATUS_INVALID_PARAMETER;
++        } else {
++            bool attached = false;
++            ULONG mode = 0;
++            D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation = adapter->Panel.PathRotation;
++            status = validate_target_path(adapter, args->hFunctionalVidPn, p->VidPnTargetId,
++                p->Input.PreserveInherited != 0, &attached, &rotation, &mode);
++            if (NT_SUCCESS(status) && !attached && !p->Input.PreserveInherited)
++                status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
++            if (NT_SUCCESS(status) && !attached && TgGpuDockTarget(adapter, p->VidPnTargetId))
++                status = STATUS_NOT_SUPPORTED;
++            if (NT_SUCCESS(status)) {
++                status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, mode, TRUE, TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u);
++                if (NT_SUCCESS(status) && attached)
++                    adapter->Panel.PathRotation = rotation;
++            }
++        }
+     }
++    for (ULONG i = 0; i < args->PathCount; ++i)
++        fill_timing_result(&args->pSetTimingPathInfo[i], status);
+     return status;
+ }
+ 
+@@ -501,9 +1186,9 @@ static NTSTATUS source_visibility_impl(HANDLE context,
+     PAGED_CODE();
+     if (!context || !args)
+         return STATUS_INVALID_PARAMETER;
+-    if (args->VidPnSourceId != 0)
++    if (args->VidPnSourceId != 0 && args->VidPnSourceId != 1)
+         return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE;
+-    return TgGpuDockSetVisibility(context, args->Visible);
++    return TgGpuDockSetVisibility(context, args->VidPnSourceId, args->Visible);
+ }
+ 
+ static NTSTATUS update_active_path_impl(HANDLE context,
+@@ -553,6 +1238,7 @@ static NTSTATUS APIENTRY name(HANDLE context, type *args) \
+     const ULONG path=args?(path_id):0, angle=args?(rotation):0, flags=args?(input_flags):0; \
+     trace_display(adapter,operation,0,STATUS_PENDING,before,path,angle,flags); \
+     NTSTATUS status=name##_impl(context,args); \
++    TgGpuRecordValue(#name,(long)status); \
+     trace_display(adapter,operation,1,status,before,path,angle,flags); \
+     return status; \
+ }
+@@ -560,7 +1246,7 @@ DISPLAY_WRAPPER(commit_vidpn,const DXGKARG_COMMITVIDPN,TgGpuDisplayCommit,
+     args->AffectedVidPnSourceId,0,args->Flags.PathPowerTransition | (args->Flags.PathPoweredOff<<1))
+ DISPLAY_WRAPPER(set_timings,DXGKARG_SETTIMINGSFROMVIDPN,TgGpuDisplaySetTimings,
+     args->PathCount && args->pSetTimingPathInfo ? args->pSetTimingPathInfo[0].VidPnTargetId : 0,
+-    0,args->SetFlags.Value)
++    0,((args->PathCount & 0xff) << 8) | (args->SetFlags.Value & 0xff))
+ DISPLAY_WRAPPER(update_active_path,const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH,TgGpuDisplayUpdatePath,
+     args->VidPnPresentPathInfo.VidPnSourceId,args->VidPnPresentPathInfo.ContentTransformation.Rotation,
+     args->VidPnPresentPathInfo.ContentTransformation.Scaling)
+diff --git a/tegra-x1-wddm/windows/platform_adapter.c b/tegra-x1-wddm/windows/platform_adapter.c
+index fa059a5f590..162992089ad 100644
+--- a/tegra-x1-wddm/windows/platform_adapter.c
++++ b/tegra-x1-wddm/windows/platform_adapter.c
+@@ -1,11 +1,13 @@
+-/* SPDX-License-Identifier: MIT */
++﻿/* SPDX-License-Identifier: MIT */
+ #include "adapter.h"
+ #include "gr_firmware_io.h"
++extern void TgGpuRecordValue(const char *,long);
+ NTSTATUS TgGpuStartPlatformAdapter(TG_GPU_ADAPTER *a)
+ {
+     TG_GPU_FIRMWARE firmware={0};struct tg_gpu_power_io io;UCHAR address=0;
+     NTSTATUS status,cleanup;
+     PAGED_CODE();
++    TgGpuRecordValue("KmdCanaryPlatform",3919);
+     if(!a || a->State!=TgGpuAdapterReady || !a->EngineReady || !a->QueueReady ||
+        a->Platform.Bridge || a->Platform.Resources || a->Hardware.Engine ||
+        a->Engine.HardwareOwner || a->Worker.Thread)
+diff --git a/tegra-x1-wddm/windows/render_miniport.c b/tegra-x1-wddm/windows/render_miniport.c
+index 5d5911135a4..ee4d2ac3450 100644
+--- a/tegra-x1-wddm/windows/render_miniport.c
++++ b/tegra-x1-wddm/windows/render_miniport.c
+@@ -1,9 +1,11 @@
+-/* SPDX-License-Identifier: MIT */
++﻿/* SPDX-License-Identifier: MIT */
+ #include "adapter.h"
+ #include "allocation.h"
+ #include "query.h"
+ #include "reset_backend.h"
+ #include "submit_ddi.h"
++extern void TgGpuRecordValue(const char *,long);
++extern void TgGpuResetTripwires(void);
+ #ifdef TG_GPU_NATIVE_TEST_VERSION
+ #include "native_start_test.h"
+ #endif
+@@ -128,6 +130,11 @@ static NTSTATUS start_device(PVOID context,DXGK_START_INFO *start,
+     DXGKRNL_INTERFACE *dxgk,ULONG *sources,ULONG *children)
+ {
+     TG_GPU_ADAPTER *a=context;
++    /* K4: stamp 0xDEAD sentinels + KmdBuild/BootId before any DDI or dock
++     * write. This is the first StartDevice action (AUDIT2 K4). */
++    TgGpuResetTripwires();
++    TgGpuRecordValue("KmdCanaryStartDevice",3919);
++    TgGpuDockTraceReset(a);
+     TgGpuRecordStartup(a,TgGpuStartupEntering,STATUS_PENDING);
+ #ifdef TG_GPU_PAGING_DIAGNOSTICS
+     InterlockedExchange(&g_PagingFailureRecorded, 0);
+@@ -189,13 +196,25 @@ static NTSTATUS start_device(PVOID context,DXGK_START_INFO *start,
+         return status;
+     }
+     map_post_display(a);
+-    *sources=*children=1;
++    *sources=2;*children=2;
+     a->Panel.ChildReported=TRUE;
+     record_status(L"AulaBrightnessStatus",TgGpuBrightnessStart(a));
+     NTSTATUS dock_status=TgGpuDockStart(a);
+     record_status(L"DockStatus",dock_status);
+-    if(dock_status==STATUS_SUCCESS)*children=2;
+-    else a->Dock.Reported=FALSE;
++    /* 39.17: fixed 2 sources / 2 children. No StartDevice wait and no dynamic
++     * child count: s0=internal t0, s1=external t1. Offline/handheld still
++     * reports t1 as an Interruptible child; QueryChildStatus returns Connected=0
++     * until the dock is really online (B1 fixed: online is external evidence). */
++    a->Dock.Target=a->Panel.Boot.TargetId==0?1:0;
++    a->Dock.Reported=TRUE;
++    TgGpuRecordValue("SourceCount",2);
++    *sources=2;
++    *children=2;
++    TgGpuRecordValue("DockAvailable",a->Resources.DockAvailable?1:0);
++    TgGpuRecordValue("DockBoard",(long)a->Resources.DockBoard);
++    TgGpuRecordValue("DockStartStatus",(long)dock_status);
++    TgGpuRecordValue("DockChildren",(long)*children);
++    TgGpuRecordValue("KmdCanaryStartChildren",(long)*children);
+ #endif
+     if(status==STATUS_SUCCESS)TgNvdecAdapterInitialize(a);
+     if (NT_SUCCESS(status)) {
+@@ -214,8 +233,21 @@ static NTSTATUS set_power(PVOID context,ULONG uid,DEVICE_POWER_STATE state,POWER
+     PAGED_CODE();
+ #ifdef TG_GPU_PANEL_WDDM
+     TG_GPU_ADAPTER *a=context;
+-    if(a&&TgGpuDockTarget(a,uid))
+-        return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,state==PowerDeviceD0);
++    if(a&&TgGpuDockTarget(a,uid)) {
++        /* F8: never activate the dock outside a VidPN; D3 is always safe, and
++         * D0 only resumes a target the OS actually selected and that is still
++         * connected. A disconnected D0 must not fail (undock/reboot window). */
++        TgGpuRecordValue("DockPowerState",(long)state);
++        if(state!=PowerDeviceD0) {
++            if(InterlockedCompareExchange(&a->Dock.Selected,0,0))
++                (VOID)TgGpuDockSetTarget(a,uid,0,FALSE,uid);
++            return STATUS_SUCCESS;
++        }
++        if(InterlockedCompareExchange(&a->Dock.Selected,0,0)&&a->Dock.DesiredMode&&TgGpuDockConnected(a))
++            return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,TRUE,uid);
++        TgGpuRecordValue("DockPowerD0Skip",1);
++        return STATUS_SUCCESS;
++    }
+     if(a && a->Resources.AulaBrightness && a->Panel.ChildReported && uid==a->Panel.Boot.TargetId)
+         return TgGpuPanelSetTargetActive(a,state==PowerDeviceD0);
+ #endif
+diff --git a/tegra-x1-wddm/windows/trace_compat.c b/tegra-x1-wddm/windows/trace_compat.c
+index e06eced3648..2d7c66412c8 100644
+--- a/tegra-x1-wddm/windows/trace_compat.c
++++ b/tegra-x1-wddm/windows/trace_compat.c
+@@ -143,11 +143,35 @@ static void write_named_raw(const char *name, long value)
+     WCHAR wname[64];
+     ULONG i = 0;
+     ULONG data = (ULONG)value;
++    if (!name || KeGetCurrentIrql() != PASSIVE_LEVEL)
++        return;
+     while (name[i] && i < RTL_NUMBER_OF(wname) - 1) {
+         wname[i] = (WCHAR)(UCHAR)name[i];
+         i++;
+     }
+     wname[i] = 0;
++    /* AUDIT2 C / build39.3: RtlWriteRegistryValue did not reliably create
++     * previously-missing names, so the new tripwires never appeared. Open (or
++     * create) the Parameters key with KEY_SET_VALUE and use ZwSetValueKey,
++     * which creates a missing value and overwrites an existing one. */
++    UNICODE_STRING key_path, value_name;
++    RtlInitUnicodeString(&key_path,
++        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\tegragpurender\\Parameters");
++    RtlInitUnicodeString(&value_name, wname);
++    OBJECT_ATTRIBUTES oa;
++    InitializeObjectAttributes(&oa, &key_path,
++        OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
++    HANDLE key = NULL;
++    ULONG disposition = 0;
++    NTSTATUS status = ZwCreateKey(&key, KEY_SET_VALUE, &oa, 0, NULL,
++        REG_OPTION_NON_VOLATILE, &disposition);
++    if (NT_SUCCESS(status) && key) {
++        status = ZwSetValueKey(key, &value_name, 0, REG_DWORD, &data, sizeof(data));
++        ZwClose(key);
++        if (NT_SUCCESS(status))
++            return;
++    }
++    /* Last-resort fallback for environments where the direct key open fails. */
+     (VOID)RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, L"tegragpurender\\Parameters",
+                                 wname, REG_DWORD, &data, sizeof(data));
+ }
+@@ -187,20 +211,89 @@ void TgGpuResetTripwires(void)
+     static const char *const names[] = {
+         "QChildRelations", "QChildRelationsBytes", "BootTargetId", "BootAcpiId",
+         "QChildStatus", "QChildStatusUid", "QChildStatusType",
+-        "QDevDesc", "QDevDescUid", "RecModes", "RecModesTarget", "UpdLinkInfo",
++        "QDevDesc", "QDevDescUid", "RecModes", "RecModesTarget",
+         "IsSupVidPn", "IsSupVidPnResult", "QHwCaps", "EnumCofunc",
+         "commit_vidpn", "set_timings", "update_active_path", "source_visibility",
+-        "SetPrimary", "SetPrimaryMpo", "QAI_Type", "QAI_Status", "QAI_FailType",
+         "ChildIndicated", "PanelStatus",
+         "PanelRes", "PanelRegs", "PanelSeg", "PanelAcq", "PanelSync", "PanelDc",
+         "PanelBootW", "PanelBootH", "PanelBootPitch", "PanelBootFmt",
+         "PanelBootBase", "PanelBootTarget", "PanelBootAcpi",
++        "KmdBuild", "BootId",
++        "DockRecFvp", "DockRecFvpReason", "DockRecFvpDock", "DockRecFvpTarget",
++        "DockRecFvpMask", "DockRecFvpStatus", "DockRecFvpStep",
++        "SetTimingsPathCount", "SetTimingsActiveCount", "SetTimingsActiveTarget",
++        "SetTimingsDeactivateStatus",
++        "DockLinkFailures", "DockLinkRetryMs", "DockLinkBackoff",
++        "DockSetTargetMappedMode", "DockPowerState", "DockPowerD0Skip",
++        "DockHpdGate", "DockHpdProbed", "DockFlagsGate",
++        "DockNotifyAttempt", "DockNotifyReady", "DockStatusInvalidHpdPoll",
++        "DockChildren", "DockAvailable", "DockStartStatus",
++        "DockFiles", "DockBatteryStatus", "DockDpUp", "DockDpFlags", "DockDpEpoch",
++        "DockOpenStatus", "DockClaimStatus", "DockHpdRead1", "DockHpdRead2",
++        "DockHpdValue", "DockQueryAddress", "DockQueryValue", "DockSmmuRead",
++        "DockSmmuValue", "DockAsidRead", "DockAsidValue", "DockDpEnable",
++        "DockClockResult", "DockAuxResult", "DockHpd", "DockAuxReady",
++        "DockCapsResult", "DockCaps0", "DockCaps1", "DockCaps2", "DockCaps14",
++        "DockCapsExtResult", "DockCapsCheck", "DockPowerRead", "DockSinkPower",
++        "DockPowerWrite", "DockEdidResult", "DockDiscoverMask", "DockConnected",
++        "DockModes", "DockLinkTrained", "DockSelected", "DockNotified",
++        "DockLinkStep", "DockLastStatus", "DockNotifyChildStatus",
++        "DockSetTargetActive", "DockSetTargetMode", "DockSetTargetTarget",
++        "DockSetTargetExternal", "DockSetTargetResult",
++        "QChildStatusConnected",
++        "IsSupVidPnPaths", "IsSupVidPnTargets", "IsSupVidPnTarget0", "IsSupVidPnTarget1",
++        "IsSupVidPnRot0", "IsSupVidPnRot1", "IsSupVidPnScale0", "IsSupVidPnScale1",
++        "EnumPaths", "EnumTarget", "EnumTarget0", "EnumTarget1", "EnumInternalTarget", "EnumResult",
++        "ValidatePaths", "ValidateTarget", "ValidateExternal", "ValidateResult",
++        "DockKmdEpoch", "DockBatteryValid", "DockBatteryLanes", "DockProvider", "DockCallbackMode",
++        "IsSupVidPnReason", "IsSupVidPnSrc0", "IsSupVidPnSrc1",
++        "IsSupVidPnActive0", "IsSupVidPnActive1", "EnumSrc0", "EnumSrc1",
++        "CommitPoweredOff",
++        "RotSupport", "RotSupport0", "RotSupport1", "PathRot", "PathRot0", "PathRot1",
++        "EnumPivot", "EnumPivotTarget",
++        "IsSupExt", "IsSupExtPerPath", "IsSupExtSrc", "IsSupExtTgt",
++        "IsSupExtSrcPinned", "IsSupExtTgtPinned", "IsSupExtMask",
++        "IsSupExtReqPinned", "IsSupExtStatus",
++        "QChildStatusDockTarget", "QChildStatusTgDock", "QChildStatusPanelHidden",
++        "ChildIndicateConnected", "ChildIndicatedCount", "ConnectIndicated",
++        "QChildStatusEarly", "QChildStatusCalls", "QChildStatusReturnStatus",
++        "QChildRelationsCount", "QChildUid1", "QChildRelationsDock",
++        "QChildRelationsCalls", "QChildRelationsWake", "QChildOptActive",
++        "ChildIndicateReturn",
++        "DockOpenStage", "DockQueryStatus", "DockHpdReadFail", "DockHpdCheck",
++        "DockDpEnableIgnored", "DockModeFallback", "DockOnline",
++        "DockSetTargetOpenStatus",
++        "SourceCount", "IsSupTopology", "IsSupResult", "IsSupReason",
++        "EnumTopology", "SetTimingsSrc0", "SetTimingsSrc1", "SetTimingsActiveSource",
++        "DockSetTargetSource", "B15Target0", "B15Selected", "B15PanelHidden",
++        "ValidateTopology",
++        "VisSource", "VisVisible", "VisApplied", "VisSource0", "VisSource1",
++        "DockActiveSource", "DockSourceVisible", "PanelSourceVisible",
++        "VisReset", "VisIgnoredSource", "VisActiveSource",
++        "DockFlipCalls", "DockFlipVisibleIn", "DockFlipVisibleOut", "DockFlipReject",
++        "DockFlipStorageW", "DockFlipStorageH", "DockFlipStoragePitch",
++        "DockFlipModeW", "DockFlipModeH", "DockFlipAddr", "DockFlipSource",
++        "DockFlipLastResult",
++        "EnumSawTarget1", "EnumSawExternal", "EnumPathsMax", "EnumCount",
++        "IsSupExtCount", "IsSupExtResult1", "ValidateSeen", "ValidateResultLast",
++        "CommitSeen", "SetTimingsSeen", "SetTargetSeen",
++        "DockPollCount", "DockGateFails", "DockPollStage",
++        "DockReqPendingOp", "DockReqPendingAddr", "DockReqPendingMs",
++        "DockRetireStatus", "DockRetireFails",
++        "DockDpCbCount", "DockDpCbLastUp", "DockDpCbAgeMs",
++        "DockGate", "DockHpdLatched",
+     };
+     ULONG i;
+     /* Bypass the first-occurrence cache on purpose: these names are distinct
+      * literals from the call sites, and they must not consume its budget. */
+     for (i = 0; i < RTL_NUMBER_OF(names); i++)
+         write_named_raw(names[i], TG_TRIPWIRE_UNSET);
++    /* F14: identify the image and this boot without relying on DriverVersion. */
++    write_named_raw("KmdBuild", 3919);
++    write_named_raw("BootId", (long)(KeQueryInterruptTime() / 10000000ULL));
++    /* Canary: proves the reset path itself ran this boot. Canary names are
++     * deliberately not in names[] so the per-site canaries survive reset. */
++    write_named_raw("KmdCanaryReset", 3919);
+ }
+ 
+ /* Submission and present paths run this on their first transaction, possibly
+@@ -211,6 +304,37 @@ void TgGpuRecordRingOnly(const char *name, long value)
+ 
+ /* Last-writer-wins named value: used for counters and phase timings where the
+  * newest sample is the interesting one. */
++
++/* 39.12: opt-in escape hatch. Default 0 = QueryChildStatus returns NOT_READY
++ * before EDID. Setting QChildOptimistic=1 in
++ * \Registry\Machine\System\CurrentControlSet\Services\tegragpurender\Parameters
++ * makes an early query return Connected=TRUE (no QChildStatusEarly trace). */
++BOOLEAN TgGpuQueryChildOptimistic(void)
++{
++    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
++        return FALSE;
++    ULONG v = 0;
++    static WCHAR key_path[] =
++        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\tegragpurender\\Parameters";
++    static WCHAR value_name_text[] = L"QChildOptimistic";
++    UNICODE_STRING path, value_name;
++    OBJECT_ATTRIBUTES oa;
++    HANDLE key = NULL;
++    ULONG returned = 0;
++    UCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG) + 8];
++    RtlInitUnicodeString(&path, key_path);
++    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
++    if (NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &oa))) {
++        RtlInitUnicodeString(&value_name, value_name_text);
++        if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
++                buffer, sizeof(buffer), &returned)) &&
++            returned >= FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG))
++            v = *(PULONG)((KEY_VALUE_PARTIAL_INFORMATION *)buffer)->Data;
++        ZwClose(key);
++    }
++    return v != 0;
++}
++
+ void TgGpuRecordValue(const char *name, long value)
+ {
+     if (!name || KeGetCurrentIrql() != PASSIVE_LEVEL)
