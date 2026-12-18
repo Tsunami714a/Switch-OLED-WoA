@@ -69,7 +69,7 @@
 
   现象：换了新 SwBatt 并跑完一轮后，后续两次开机卡住
   证据：
-    devices.txt 没有新的 BOOT 行 → 代理没跑到
+    devices.txt 没有新的 BOOT 行 → 自动化脚本没跑到
     boots 目录没有新转储 → 同上
     注册表 Start=4、ArmStart=0 → 不是 KMD 自动启动导致
 

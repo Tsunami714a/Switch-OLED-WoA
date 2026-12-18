@@ -1,6 +1,6 @@
 # UEFI `XuPads` U14 补丁（待审查，未构建/未刷）
 
-日期：2026-12-19。依据：`notes/audit-hotplug-audit-20261218.md` §7、§9.4、U14；当前 USB 现场（根端口 5 的 hub 在 `GET_DESCRIPTOR` 失败、`VID_0000&PID_0002` Problem 43）。
+日期：2026-12-19。依据：`notes/dock-usb-findings.md` §7、§9.4、U14；当前 USB 现场（根端口 5 的 hub 在 `GET_DESCRIPTOR` 失败、`VID_0000&PID_0002` Problem 43）。
 
 **状态：已在本地改过的 UEFI 源码上应用并生成 diff，未编译、未部署、未刷 UEFI。** 需要审查、构建、备份原 UEFI 后再决定。
 

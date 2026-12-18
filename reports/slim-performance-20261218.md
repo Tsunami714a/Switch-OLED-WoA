@@ -1,5 +1,7 @@
 # 系统精简与性能排查报告（2026-12-18）
 
+> **历史报告**：本报告记录 2026-12-18 当时的状态（KMD build37、switchbattery 1.0.0.25）；当前状态见 `STATUS.md`。
+
 ## 1. 现象
 
 Switch OLED（Tegra X1+ / 4×Cortex-A57，Windows 11 ARM64）开机后明显卡顿：

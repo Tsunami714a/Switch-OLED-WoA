@@ -1,5 +1,7 @@
 # Switch OLED (T210B01) Windows-on-ARM: dock bring-up code and evidence audit
 
+> 历史英文审计原文（2026-12-18）；对应中文记录见 `notes/dock-status-20261217.md`、`notes/dock-usb-findings.md` 等，当前状态见 `STATUS.md`。
+
 - **Date:** 2026-12-18
 - **Repo:** `Switch-OLED-WoA`, `main` @ `7773a4e` (clean). The tree contains the build38 KMD source and the switchbattery 1.0.0.25 source.
 - **Nature:** read-only code/evidence audit. No device access. Nothing was modified except this file.
@@ -18,7 +20,7 @@
   - `src/swbatt/swbatt.c` (DP rail provider)
 
 **Evidence reviewed**
-- `notes/dock-display-findings.md`, `notes/dock-usb-findings.md`, `notes/dock-status-for-gemini-20261217.md`, `notes/dock-usb-work/*.py`
+- `notes/dock-display-findings.md`, `notes/dock-usb-findings.md`, `notes/dock-status-20261217.md`, `notes/dock-usb-work/*.py`
 - `STATUS.md`, `DRIVER_SOURCES.md`, `reports/dock-merge-status-20261217.md`
 - `docs/底座DP_技术参考.md`, `docs/Code43真因_20261130.md`
 
@@ -384,7 +386,7 @@ The notes' statement that the resend has "no side effects" (`notes/dock-usb-find
 - **Failed is sticky while inserted** (`:253`).
 - **`SwDockBegin` can stay Busy forever.** It returns Busy for as long as the BM92T reports `DP_EN` (`:127`), which happens after a driver restart or update while docked. It writes no trace because the phase never changes.
 - **`stop` is never asserted.** `switchbattery.c:856` always passes `FALSE`, so unload and D0Exit leave the BM92T in DP mode, which then triggers the Busy case above.
-- **"DockPhase=10 stale after re-plug" (`notes/dock-status-for-gemini-20261217.md:37`) contradicts the code.** An unplug the poll sees writes 13 and then 0. One it misses writes 11, because the data role is not DFP after re-attach (`:256`). An unchanged 10 means the tick was not running: either the I2C reads failed and `SwBatDockPoll` returned silently (`:850-852`), or the values came from an earlier boot.
+- **"DockPhase=10 stale after re-plug" (`notes/dock-status-20261217.md:37`) contradicts the code.** An unplug the poll sees writes 13 and then 0. One it misses writes 11, because the data role is not DFP after re-attach (`:256`). An unchanged 10 means the tick was not running: either the I2C reads failed and `SwBatDockPoll` returned silently (`:850-852`), or the values came from an earlier boot.
 
 **Fix**
 - In StopStep, when `now>=deadline`:
@@ -414,7 +416,7 @@ The notes' statement that the resend has "no side effects" (`notes/dock-usb-find
 **Claim under review:** "HubOn sent once before Ready; after DP unplug the hub never returns" (`notes/dock-usb-findings.md:10,68`; implemented as the 1.0.0.25 resend).
 
 1. **Something is attaching electrically.**
-   - `USB\VID_0000&PID_0002\4&355858d2&0&5` is listed as "Unknown USB Device (Device Descriptor Request Failed)", Problem 43 (`notes/dock-status-for-gemini-20261217.md:192`).
+   - `USB\VID_0000&PID_0002\4&355858d2&0&5` is listed as "Unknown USB Device (Device Descriptor Request Failed)", Problem 43 (`notes/dock-status-20261217.md:192`).
    - The `4&…&5` instance places it on root-hub port 5. The hub's own children are one level deeper (`5&…&1/3/4`, `:193`).
    - With Tegra210's xHCI port map (ports 1-4 SuperSpeed, 5-8 USB2 UTMI pads 0-3, 9 HSIC; from the Linux `xhci-tegra` T210 data, not from this repo), port 5 is UTMI pad 0, most likely the USB-C port's USB2 pair.
    - So when docked, a device (most plausibly the dock hub's USB2 upstream port) is powered and attaching, but fails the first descriptor read. A hub that is "off" because HubOn was never sent would not attach at all.
@@ -433,7 +435,7 @@ The notes' statement that the resend has "no side effects" (`notes/dock-usb-find
 - Stop iterating on HubOn timing.
 - Run the A/B in §5 step 6.
 - Capture USB ETW (USBXHCI, UCX, USBHUB3) during a docked boot.
-- Check UEFI `XusbPrepare` for UTMI pad calibration (fuse-based HS current and termination), port-0 role/VBUS-ID override, and port power (`notes/dock-status-for-gemini-20261217.md:212` says UEFI sets up UTMI pads).
+- Check UEFI `XusbPrepare` for UTMI pad calibration (fuse-based HS current and termination), port-0 role/VBUS-ID override, and port power (`notes/dock-status-20261217.md:212` says UEFI sets up UTMI pads).
 - Note that the 1.0.0.25 resend may now *add* hub resets to the picture (F5).
 
 ### F7: High. Problem A's root cause is unproven, and the instrumentation cannot prove it
@@ -450,7 +452,7 @@ The notes' statement that the resend has "no side effects" (`notes/dock-usb-find
   - switchbattery writes phase values only when they change, never clears them at start, and reports a constant `DriverVersion=10` (`switchbattery.c:1593`), which does not identify 1.0.0.25.
   - The KMD records no build ID.
   - `DockLastStatus=0xC0000185` is written only on failure (`dock.c:595`).
-  - The notes acknowledge stale values (`notes/dock-status-for-gemini-20261217.md:37,314`), but their conclusions still rely on them.
+  - The notes acknowledge stale values (`notes/dock-status-20261217.md:37,314`), but their conclusions still rely on them.
 - **Attempts that prove nothing.**
   - `DisplaySwitch` returning `LastTaskResult=0` only means the process exited.
   - `267009` = `0x41301` = `SCHED_S_TASK_RUNNING`: the SetDisplayConfig task was still running, which is not by itself a hang inside SetDisplayConfig. A stack dump of that process, or the ETW display events, would show whether it is blocked in a DDI (F9.3).
@@ -473,7 +475,7 @@ The notes' statement that the resend has "no side effects" (`notes/dock-usb-find
 | `DockLastStatus` is stale (status doc) | **Supported** (`dock.c:595`). |
 | Never switch the panel inside `open_port`/`d->Gate` (build28/29 0x119) | **Supported** as a caution. F8 brings back a similar risk through `set_power`. |
 | RequestReason values HOTKEY/USERMODE/FIRMWARE (`notes/dock-display-findings.md:46`, "HPD/热插拔请求") | **The enum values are correct** (plus UNINITIALIZED). **The interpretation is wrong:** none of them is a hot-plug reason, and FIRMWARE means "describe the inherited state" (F2). |
-| "DockDpEnable = BQ OTG / LDO8 成功" (`notes/dock-status-for-gemini-20261217.md:64`) | **Incorrect.** `DP_ENABLE` writes only MAX77620 `FPS_LDO8`/`LDO8` (`swbatt.c:1172-1185`); there is no BQ OTG. The relevant side effect is `DpPrepareSupplies` (F13). |
+| "DockDpEnable = BQ OTG / LDO8 成功" (`notes/dock-status-20261217.md:64`) | **Incorrect.** `DP_ENABLE` writes only MAX77620 `FPS_LDO8`/`LDO8` (`swbatt.c:1172-1185`); there is no BQ OTG. The relevant side effect is `DpPrepareSupplies` (F13). |
 | "upstream/main has no dock code; the dock KMD is entirely local" (status doc `:155`; display notes `:66`) | **Contradicted** by `DRIVER_SOURCES.md:29` and `reports/dock-merge-status-20261217.md:32,55`: the exclusive dock target came from upstream WIP `770e4a9c`. |
 | Local `bm92_dock.h` differs from WinX `11f0045` only in lanes; the upstream Sink path calls `SwBatConfigureSink` (status doc `:202`; USB notes `:55`) | **Unverifiable here.** The cited upstream copies are not in the repo. |
 | "Resend has no side effects" (USB notes `:116`) | **Incorrect** (F4, F5). |

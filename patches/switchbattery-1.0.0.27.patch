@@ -439,7 +439,7 @@
 +            /* Sink-time policy gives a charger its input limit immediately.
 +             * For a dock this is only the 5 V/500 mA starting contract: keep
 +             * DockInputDone FALSE so the Ready state re-reads the 15 V PDO
-+             * after PS_RDY (F10). */
++             * after PS_RDY (review F10). */
              cs = SwBatConfigureSink(Dev);
              SwBatTrace(L"UsbcSinkPolicyStatus", (ULONG)cs);
 -            Dev->DockInputDone = NT_SUCCESS(cs) ? TRUE : FALSE;

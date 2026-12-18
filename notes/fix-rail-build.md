@@ -1,7 +1,7 @@
 # fix-rail-build — UEFI/ACPI 构建环境与 swrail 集成（task-13）
 
 日期：2026-12-18。状态：**只产构建/补丁/文档；未刷机、未部署、未重启、未热插拔、未 push**。  
-只使用 VPS 独立目录 `/root/swrail-build`；未触碰其他 /代理会话。
+只使用 VPS 独立目录 `/root/swrail-build`；未触碰其他会话。
 
 ## 1. 构建环境（已解决 iasl / ARM64 工具链）
 
@@ -105,4 +105,3 @@ iasl -p /tmp/Dsdt-out /tmp/Dsdt.pp.asl
 - **未做**：未刷机/未部署/未重启/未热插拔/未 push；未对 `swrail` 做实机安装/输入测试；`UART-B` 的分频/时钟源仍待硬件确认（`clock_enable_uart(1)` 的 PLLP 输出与 swrail divisor 3 的匹配）；`detect` 仍为占位/UART 活性。
 - 可复现脚本：`src/swrail/build-uefi-oled.sh`；修复补丁：`patches/swrail-uefi-build-gcc15.patch`。
 - 注意：`BaseTools/Source/C` 此前已被 `sed` 去掉 `-Werror`（/tmp 环境），VPS 树是构建现场；在新机器上按脚本从头操作即可。`/usr/bin/gcc` 已由脚本 trap 恢复为 gcc-15 原状。
-

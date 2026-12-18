@@ -1,4 +1,4 @@
-# review request — Switch OLED UEFI internal-screen garble (English)
+# UEFI garble review request — Switch OLED UEFI internal-screen garble (English)
 
 Please review this Nintendo Switch OLED Windows-on-Switch UEFI internal-display corruption issue. Do not modify the SD card or device; only analyze root cause and suggest the smallest verifiable fix.
 

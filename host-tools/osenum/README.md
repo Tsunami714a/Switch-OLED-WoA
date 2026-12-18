@@ -1,6 +1,6 @@
 # osenum — Switch OLED WoA 外屏/CCD 工具
 
-来源：OSENUM 审计（`notes/audit-os-enum-audit-20261218.md`，C.1）的 `osenum.ps1` + 本轮上机用的 SYSTEM 启动器/包装。用于在不改 KMD 的前提下，用 Windows CCD API 查询/校验/显式提交 external-only 拓扑。
+来源：OSENUM 审计（`notes/os-enum-audit-20261218.md`，C.1）的 `osenum.ps1` + 本轮上机用的 SYSTEM 启动器/包装。用于在不改 KMD 的前提下，用 Windows CCD API 查询/校验/显式提交 external-only 拓扑。
 
 > 这些脚本在 Switch 上运行（Win11 ARM64 PowerShell 5.1 + Add-Type C# 5）。**不要**在 PC 上跑。凭据/SSH 不在脚本里。
 

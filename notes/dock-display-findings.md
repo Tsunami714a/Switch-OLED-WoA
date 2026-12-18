@@ -1,6 +1,6 @@
 # Dock 外接显示（PHLC39E / 24E2G2200）未被 Windows 激活：排查结论
 
-任务：task-2（dock-display 子智能体）。日期：2026-12-17。
+任务：task-2（dock-display 独立审计）。日期：2026-12-17。
 运行环境：KMD build37 `E70078AB`（ImagePath `tegragpurender_v232.sys`），`switchbattery` 1.0.0.23。
 约束：只读排查；未改源码/未改卡/未重启 Switch。本文只写结论与补丁方案。
 

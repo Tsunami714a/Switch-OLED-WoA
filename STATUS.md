@@ -3,6 +3,8 @@
 > 本文件记录当前运行版本、已验证/待验证内容、已知问题和下一步。
 > **2026-12-19 更新：底座 HDMI 外接显示已验证 1920×1080@60 Hz**（KMD 39.30 + 新 ARM64 UMD；手动切换由用户目视确认；`OsEnumAutoDock` 脚本已改 Width 1920，冷启动自动验证待做）；UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD 运行 pathmatch U14 `D7BF6FF9…`，内屏正常）；底座 USB hub/外接鼠标仍不枚举。
 
+> 阅读提示：顶部 §0/§1 为当前状态；§2 之后保留了不同阶段的快照，个别旧版本数字（如 build37/build38、switchbattery 1.0.0.25、UEFI v4）属于当时记录，以顶部和最新 notes 为准。
+
 ## 0. 一句话
 
 - GPU/TDR/电池/息屏链路稳定；
@@ -20,7 +22,7 @@
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30（当前 `AA6ABA7D…`，468,384 B）；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.31 测试版** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
 | 底座 HDMI 外接显示 | ✅ 可以 | KMD 39.30 + ARM64 UMD `56143129…`；外接 **1920×1080@60 Hz** 已由用户目视确认；DWM 稳定；`OsEnumAutoDock` 脚本 Width 1920（冷启动自动验证待做） |
-| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；U14 pathmatch 未修好；root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计完成（`notes/audit-dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
+| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；U14 pathmatch 未修好；root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
 | 底座热插拔 | ❌ 不支持 | 必须整机重启 |
@@ -33,7 +35,7 @@
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
 | 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | KMD 39.30 + ARM64 UMD；外接 1920×1080@60 Hz 已验证；自动切 1080p 冷启动复测待做 |
-| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；HubResend/Force 已关仍失败；U14 未修好；dock USB 审计完成（`notes/audit-dock-usb-audit-20261219.md`）；下一步 HOS 判定与 U7 golden dump |
+| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；HubResend/Force 已关仍失败；U14 未修好；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）；下一步 HOS 判定与 U7 golden dump |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100%；温度回退 40°C 保护 |
 | 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 已发布到 GitHub；随验证更新 |
@@ -104,7 +106,7 @@ DockNotified=1, DockNotifyChildStatus=0
 
 - OS 只提交集成 target0：`DockSetTargetActive=1`、`DockSetTargetTarget=0`、`DockSetTargetExternal=0`、`DockSetTargetMode=0`、`DockSetTargetResult=0`、`DockSelected=0`、`DockLinkTrained=0`。
 - KMD 从未收到 `TgGpuDockSetTarget(target=1)`；Win+P/DisplaySwitch 看不到/切不到外接。
-- root cause（`dock-display` 子智能体）：`panel_vidpn.c:406` 的 `recommend_functional` 无条件返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`，不填 `hRecommendedFunctionalVidPn`；HPD 后 OS 没有包含 target1 的 functional VidPn。
+- root cause（`dock-display` 独立审计）：`panel_vidpn.c:406` 的 `recommend_functional` 无条件返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`，不填 `hRecommendedFunctionalVidPn`；HPD 后 OS 没有包含 target1 的 functional VidPn。
 - build38 修改：在 `recommend_functional` 中：
   - `dock = TgGpuDockConnected(adapter)`；
   - `target = dock ? adapter->Dock.Target : adapter->Panel.Boot.TargetId`；
@@ -120,7 +122,7 @@ DockNotified=1, DockNotifyChildStatus=0
 
 - 现象：`DockPhase=10`、`DockConfigured=1`、`DockHubReady=1`、`DockNintendo=1`、`DockLanes=2`、`DpAltUp=1`；但 `VID_057E&PID_200C` **Disconnected**、`USB\VID_0000&PID_0002` **Problem 43**；无 U盘。
 - 唯一一次 hub Started：switchbattery 1.0.0.19，20:13:30（DP 线接着）；20:19:36 拔 DP 线后同一驱动下变 Disconnected；之后 1.0.0.20/21/23 多轮底座重启未再 Started。
-- root cause（`dock-usb` 子智能体）：HubOn 只在进入 `SwDockReady` 前发一次；Ready 后 `SwDockTick` 只读 0x18，无重发；DP/HPD 掉线后 dock 关 hub，恢复后无重使能。`DockHubReady=1` 只代表 `HubOn` ack + `hub_ready=!old_hub`，不代表 USB 枚举。
+- root cause（`dock-usb` 独立审计）：HubOn 只在进入 `SwDockReady` 前发一次；Ready 后 `SwDockTick` 只读 0x18，无重发；DP/HPD 掉线后 dock 关 hub，恢复后无重使能。`DockHubReady=1` 只代表 `HubOn` ack + `hub_ready=!old_hub`，不代表 USB 枚举。
 - 1.0.0.25 修改：
   - `SwBatDockPoll` 在 `SwDockReady` 每约 5s（10 个 500ms poll）重新进入 `SwDockHubDelay`：
     - `phase=SwDockHubDelay`、`not_before=Now+100`、`deadline=Now+5000`（必须重置 deadline，`SwDockTick` 在 dispatch 前检查 deadline）；

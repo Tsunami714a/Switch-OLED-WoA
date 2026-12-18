@@ -1,5 +1,7 @@
 # switchbattery 1.0.0.27 / 1.0.0.28 修复说明（USB/HubOn + PD/I2C + DpAlt + 双 Battery）
 
+> **后续更新**：本文件主要记录 1.0.0.26–1.0.0.30 阶段；当前运行时为 switchbattery 1.0.0.31 测试版、UEFI pathmatch U14、KMD 39.30，最新状态见 `notes/dock-usb-20261219.md`、`STATUS.md`。
+
 - 日期：2026-12-18；执行：audit-dock-usb（task-10）
 - 基线：`switchbattery 1.0.0.26`（已加载 `D6A817EA`，源码 `62897 B`）；KMD build37/v232；当前无底座。
 - 约束：**未改卡/系统、未部署、未重启、未热插拔、未 push**；只改 switchbattery/swbatt 源码、build、patches、notes。SSH 仅做只读查询（`ROOT\SWBATT` 信息）。
@@ -25,9 +27,9 @@
 - 单元测试：`build/switchbatt-test/test-bm92-dock.c`（llvm-mingw clang）→ **`ALL BM92 DOCK TESTS PASSED`**；覆盖 resend 失败保持 Ready、Hub 回复长度校验、retries 清零、StopStep 超时强制释放、Failed 5s 恢复、继承 DP_EN 强制 ExitDp。
 - Patch 校验：`git -C publish/Switch-OLED-WoA apply --check --reverse patches/switchbattery-1.0.0.27.patch` → 0。
 
-## 2. 修复内容（对照 F4/F5/F10/F11、audit-dock-usb F1–F6、battery-audit）
+## 2. 修复内容（对照 审计 F4/F5/F10/F11、audit-dock-usb F1–F6、battery-audit）
 
-### 2.1 HubOn 重发：默认关闭 + 严格门控（F4/F5、F1/F2/F5/F9）
+### 2.1 HubOn 重发：默认关闭 + 严格门控（审计 F4/F5、F1/F2/F5/F9）
 
 - **默认关闭**：`SwBatUsbcStart` 读 `HubResend`（默认 **0**）和 `HubResendMax`（默认 **2**，上限 8）；不配置时**完全不重发**。原先每 ~5s 无条件重发、函数内 static 计数（`HubResendPolls/HubResends`）已删除。
 - **严格门控**：仅在 `HubResend=1` 且同时满足 `DpAllowed`、`Usbc==UsbcSink`、`Dock.phase==SwDockReady`、`Dock.configured`、`!Dock.old_hub`、`DockResendCount<HubResendMax`、**真实 HPD 上升沿**（`Dock.dp_status & BM_DP_SIGNAL_ON` 且上一 poll 为低）时重入 `SwDockHubDelay`；不再用定时器。
@@ -38,7 +40,7 @@
 - **幂等风险**：默认关闭；`HubResend=1` 只用于实测一次/少量（max 2）HPD 恢复；确认 dock 不因重复 HubOn 重置 hub 前不要长期开启。
 - 预期 trace：默认 boot: `HubResendEnabled=0`、无 `DockHubResend`；开启后：`DockHpdEdge=1` → `DockHubResend`/`DockHubResendCount`，成功回 `DockPhase=0xA`；失败见 `DockHubResendFailed`，`DockPhase` 仍 0xA、`DockConfigured=1`。
 
-### 2.2 StopStep / Failed 恢复 / 热插拔心跳（F11、F7/F8）
+### 2.2 StopStep / Failed 恢复 / 热插拔心跳（审计 F11、F7/F8）
 
 - `bm92_dock.h` 新增 `failed_at`、`stop_retry`：
   - **StopStep 超时**：原 `now>=deadline` 直接 `SwDockTimeout`（owner 永不释放）；现在未插入 → `SwDockStopped`；已插入 → 先补发一次 `Abort(0x0101)`/`ExitDp(0x3b3b)`，再超时强制 `SwDockStopped`（清 owned/stopping/configured）。
@@ -48,7 +50,7 @@
 - **热插拔心跳**：per-device `DockHeartbeat`（每 10 poll trace 一次 `DockHeartbeat`）、`DockI2cErrors`、`DockResends`、`DockResendCount`、`DockHpdPrev` 全部移入 `SWBAT_DEVICE`（不再函数内 static）；`SwBatUsbcStart` 清零。
 - 不再每 poll 用旧 `dp_status` 强行 `DpAltUp=1`：`SwBatDockPoll`/`SwBatUsbcPoll` Host/`SwBatDpAltEnter`/`DpAltCheck` 均按 `BM_DP_SIGNAL_ON`（真实 HPD）决定 Up；重发期间保留 configured，但不会伪造 HPD。Host 侧若 HPD 在一次性进入尝试后才升起，Host 分支会重读 `BM_DP_STATUS` 并更新 Up。
 
-### 2.3 DockInputDone / Sink 输入限流（F10；audit F3/F6）
+### 2.3 DockInputDone / Sink 输入限流（审计 F10；audit F3/F6）
 
 - **Sink 转换**：`SwBatConfigureSink` 仍先调用（让普通充电器立即拿到限流），但 `DockInputDone` **始终先置 FALSE**；仅当 `NT_SUCCESS(cs)` 才置 `Usbc=UsbcSink`（对齐 WinX 上游 571-574；失败留 Idle 重试，不启动 dock 协议）。
 - **Ready 重新施加**：`SwBatDockPoll` 在 `phase==Ready && !DockInputDone` 时调用 `SwBatConfigureSink`，**成功后才** `DockInputDone=TRUE`；失败 `DockInputRetryAt=Now+2000`（2s 重试），不再先置 TRUE 导致失败不重试。
@@ -94,7 +96,7 @@
 - `SwBatDockPoll`/`SwBatUsbcPoll` 仍每 500ms 运行；已用退避/快速失败减少锁占用；若电池 timer 仍被长时间阻塞，下一步考虑拆分 PD 与 gauge/charger 的 lock/调度（超出本次最小修复）。
 - 1.0.0.26 sys 本地已重建备份；部署前请先备份卡上/系统当前 `switchbattery.sys` 与参数。
 
-## 4. 验证步骤（部署后由 lead/用户执行；本次未做）
+## 4. 验证步骤（部署后由维护者/用户执行；本次未做）
 
 **部署（任选其一，离线/换卡；不要热插拔）：**
 1. 把 `build/switchbatt-27-pkg/switchbattery.sys` 与 `switchbattery.inf` 放入 offline/card 对应路径（或离线替换 `C:\Windows\System32\drivers\switchbattery.sys`，并在 offline SYSTEM `PendingFileRenameOperations` 里换名；当前 1.0.0.26 `switchbattery` 为 ACPI PnP 驱动，替换后重启/设备重启需按既有流程）。
@@ -126,15 +128,15 @@
 
 ## 5. 未决/后续
 
-- 1.0.0.27 实机加载（lead/用户决定；不要自动重启）；优先验证 `DpAlt=0` 的 I2C 隔离与默认 off 下的 `DpAltUp`/`DockHeartbeat`。
+- 1.0.0.27 实机加载（维护者/用户决定；不要自动重启）；优先验证 `DpAlt=0` 的 I2C 隔离与默认 off 下的 `DpAltUp`/`DockHeartbeat`。
 - 若 `DpAlt=0` 后仍 `LastErrorAddr=0x18`/`Timeouts` 增长：转查 `tegra210i2c`/BM92T 硬件/固件复位（本次范围外）。
 - 若 HubOn opt-in 验证成功且 dock 幂等：再决定是否将其作为默认恢复；当前保持默认关闭（F5 安全）。
 - 双 Battery 的 INF 如要纳入发布，需要受信签名/部署流程；本次只提供文件和步骤。
 
 ## 6. 参考
 
-- `F:\switch-woa\notes\audit-dock-audit-20261218.md`（F4/F5/F10/F11）、`dock-usb-audit.md`、`battery-audit.md`
-- `F:\switch-woa\notes\dock-usb-findings.md`、`dock-status-for-gemini-20261217.md`
+- `F:\switch-woa\notes\dock-audit-20261218.md`（F4/F5/F10/F11）、`dock-usb-audit.md`、`battery-audit.md`
+- `F:\switch-woa\notes\dock-usb-findings.md`、`dock-status-20261217.md`
 - `F:\switch-woa\build\switchbatt-test\`（源码、测试、备份、1.0.0.26/27 产物）
 - `F:\switch-woa\build\switchbatt-27-pkg\`（1.0.0.27 包）
 - `F:\switch-woa\build\swbatt-classfix\`（双 Battery INF/说明）
@@ -243,7 +245,7 @@
 
 ### 7.6 备注
 
-- 本轮**未部署 1.0.0.28**，未改卡/系统，未重启，未 push；1.0.0.27 实测数据来自 lead 的只读查询。
+- 本轮**未部署 1.0.0.28**，未改卡/系统，未重启，未 push；1.0.0.27 实测数据来自维护者的只读查询。
 - KMD F13 门控：switchbattery 现在保证 `DpAltUp=1` 且 backoff 期间每 500ms 刷新；KMD 侧仍需 `DockHpd=1` + fresh DpUp；若 `DockDpUp` 仍 0，优先查 KMD 回调注册/`DockDpEpoch`，而不是 switchbattery 的 DpUp 值。
 - `HubResend` 保持默认 0；本任务未把 HubOn 作为 Hub 枚举修复；若后续需要测试重发，用 `HubResend=1`，并在 HPD/Ready 条件下验证。
 - `tegra210i2c` 的 `TegraI2cBusClear` 现有代码（`build/i2c-drv/tegra210i2c.c:167-179,255,263`）未改；若 A/B 指向控制器，需另立 i2c 任务。
@@ -253,7 +255,7 @@
 ## 8. 1.0.0.29 / 1.0.0.30 与 swbatt v6 / v7 评估（2026-12-18，fix-sb-swatt）
 
 - 基线：SB **1.0.0.29**（`CE7E70D4…`）+ swbatt **v6**（`F09CC217…`）已在机验证；本任务只做 SB **1.0.0.30**（B8/B9）与 swbatt v7 评估。
-- 约束：**未改 KMD、未部署、未重启、未改卡/系统、未 push**；只改 switchbattery/swbatt 源码、build、patches、notes。KMD 39.17 由另一 agent 并行处理，本任务不改 KMD，也不让 KMD 等待逻辑依赖 SB 改动。
+- 约束：**未改 KMD、未部署、未重启、未改卡/系统、未 push**；只改 switchbattery/swbatt 源码、build、patches、notes。KMD 39.17 由另一项工作 并行处理，本任务不改 KMD，也不让 KMD 等待逻辑依赖 SB 改动。
 
 ### 8.1 1.0.0.29 / swbatt v6 的已验证事实与保留项
 
@@ -267,7 +269,7 @@
 
 ### 8.2 1.0.0.30 改动（B8 + B9）
 
-**B8：PD 退避期间 DpUp 不再粘滞**（审计 `audit-os-enum-audit-20261218.md` §4 B8）
+**B8：PD 退避期间 DpUp 不再粘滞**（审计 `os-enum-audit-20261218.md` §4 B8）
 
 - 根因：`SwBatDockPoll` 在 `!SwBatPdUsable` 的退避分支里，只要 `Dock.configured` 就每 500 ms 调 `SwBatDpSetUp(TRUE)`（旧 1020-1027）；`SwBatUsbcPoll` 的退避分支也重发 `TRUE`（旧 1222-1226）。PD I2C 挂住时状态机冻结，拔掉底座后 `DpUp` 仍被无限刷新；KMD 的 7 s 新鲜度检查永远满足，最坏 30 s（或 I2C 一直坏则无限）仍报在线。
 - 改法：
@@ -327,7 +329,7 @@
 
 **事实依据**
 
-1. **当前 UEFI v4 DSDT 没有 TMP451 的 SPB 连接**：`build/dock-kit-20261217/source/Dsdt.v4.asl` 中 I2C1 只给 `BAT0` 暴露 `0x36`（gauge）、`0x6B`（charger）、`0x18`（BM92T）三个 `I2cSerialBusV2`；`AUD0` 在 v4 里也去掉了 codec 0x1C 连接；没有 `FAN0`/`SWOA0401`/`CPUC` 节点。当前部署 UEFI 为 v4（`notes/dock-status-for-gemini-20261217.md`），故：
+1. **当前 UEFI v4 DSDT 没有 TMP451 的 SPB 连接**：`build/dock-kit-20261217/source/Dsdt.v4.asl` 中 I2C1 只给 `BAT0` 暴露 `0x36`（gauge）、`0x6B`（charger）、`0x18`（BM92T）三个 `I2cSerialBusV2`；`AUD0` 在 v4 里也去掉了 codec 0x1C 连接；没有 `FAN0`/`SWOA0401`/`CPUC` 节点。当前部署 UEFI 为 v4（`notes/dock-status-20261217.md`），故：
    - SB 的 SPB target 只能打开 `0x36/0x6B/0x18`；`SwBatOpenTarget` 用 `\Device\RESOURCE_HUB\<id>`，目标地址在 ACPI 连接里固定，不能改地址访问 0x4C；
    - SB 目前没有自定义 IOCTL（只处理 battc IOCTL），也没有 TMP451 目标；仅加 SB IOCTL 仍读不到 TMP451；
    - swbatt 无 ACPI 连接，无法自己用 SPB 打开 0x4C；直接 MMIO 操作 I2C1 正是 v5 的 H2 嫌疑，v6 已去掉，不能回退。
