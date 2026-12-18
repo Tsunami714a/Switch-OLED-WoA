@@ -24,7 +24,7 @@ if (!(Test-Path (Join-Path $dir 'osenum.ps1'))) { L 'osenum.ps1 missing'; exit 1
 Remove-Item (Join-Path $dir 'keep') -ErrorAction SilentlyContinue
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $dir 'osenum.ps1'),
-             '-Mode', 'apply', '-Variant', '3', '-Width', '1280', '-KeepSeconds', '60')
+             '-Mode', 'apply', '-Variant', '3', '-Width', '1920', '-KeepSeconds', '60')
 $p = Start-Process -FilePath $ps -ArgumentList $argList -PassThru -WindowStyle Hidden
 # osenum.ps1 removes keep at the start of apply; create it after apply begins so
 # it keeps external-only active instead of auto-reverting.
