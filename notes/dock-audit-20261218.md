@@ -20,7 +20,7 @@
   - `src/swbatt/swbatt.c` (DP rail provider)
 
 **Evidence reviewed**
-- `notes/dock-display-findings.md`, `notes/dock-usb-findings.md`, `notes/dock-status-20261217.md`, `notes/dock-usb-work/*.py`
+- `notes/dock-display-findings.md`, `notes/dock-usb-findings.md`, `notes/dock-status-20261217.md`
 - `STATUS.md`, `DRIVER_SOURCES.md`, `reports/dock-merge-status-20261217.md`
 - `docs/底座DP_技术参考.md`, `docs/Code43真因_20261130.md`
 
@@ -35,7 +35,7 @@ Where the docs are silent, this report says so. Short quotes are marked "docs:".
 
 **Not verifiable here**
 - Live device state.
-- The upstream WinX files cited by `notes/dock-usb-findings.md`. `notes/dock-usb-work/*-upstream-11f0045.*` is not in the repo.
+- The upstream WinX files cited by `notes/dock-usb-findings.md` are not in the repo.
 - Whether `DisplaySwitch.exe` command-line switches changed in recent Windows 11 builds. Web search was unavailable.
 - External facts (Tegra210 xHCI port map, usbhub3 placeholder IDs) are marked as such.
 
