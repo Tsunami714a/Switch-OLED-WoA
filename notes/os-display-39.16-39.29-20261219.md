@@ -81,3 +81,4 @@
 - 源码：`src/mesa-switch-woa/tegra-x1-wddm/windows/*`、`platform/t210_dp_video.c`；SB `src/switchbattery/*`；swbatt `src/swbatt/swbatt.c`。
 - 补丁：`patches/dock-kmd-build39.*.patch`、`patches/switchbattery-1.0.0.{29,30}.patch`、`patches/swbatt-v6.patch`。
 - 审计：`notes/audit-os-enum-audit-20261218.md`（OSENUM，78 KB）、`notes/audit-pd-i2c-audit-20261218.md`、`notes/audit-hotplug-audit-20261218.md`、`notes/audit-dock-audit2-20261218.md`、`notes/os-display-audit-brief-20261218.md`。
+- 同步：2026-12-19 已提交并推送 `a686aea`、`04e1772` 到 `origin/main`（含 39.2–39.29 补丁、SB30/swbatt v6、notes、审计报告、`host-tools/osenum`）。
