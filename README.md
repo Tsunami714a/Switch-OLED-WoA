@@ -2,7 +2,7 @@
 > [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)
 
 > ## ⭐ GPU 驱动（重点）：桌面 **60 FPS**
-> 本机使用**我们自己的 GPU 驱动栈**，不是 Microsoft Basic Display：`tegragpurender` KMD（build37/v232，`E70078AB`，`oem26.inf`，`Tegra X1 (GM20B)`，驱动版本 `0.1.0.213`，`HardwareStatus=0`，`BootGpuMeasuredKhz=729600`）+ `tegragpuno3d.dll` UMD；桌面以 **60 FPS（60 Hz VSync）** 运行。详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
+> 本机使用**我们自己的 GPU 驱动栈**，不是 Microsoft Basic Display：`tegragpurender` KMD（39.30/v232，`AA6ABA7D`，468,384 B，`oem26.inf`，`Tegra X1 (GM20B)`，驱动版本 `0.1.0.213`，`HardwareStatus=0`，`BootGpuMeasuredKhz=729600`）+ ARM64 `tegragpuno3d.dll` UMD（`56143129…`）；桌面以 **60 FPS（60 Hz VSync）** 运行。详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
 
 # Switch OLED WoA
 
@@ -12,32 +12,32 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 ---
 
-## 1. 当前状态（2026-12-18）
+## 1. 当前状态（2026-12-19 更新）
 
 | 子系统 | 状态 | 说明 |
 |---|---|---|
-| GPU / TDR / KMD 基础 | ✅ 稳定 | 当前 KMD build39（`05CCA2B1`，427,936 B）；60 FPS 桌面；`HardwareStatus=0`、`BootGpuMeasuredKhz=729600`；build37 为回退基线 |
-| 电池图标 / 充电 | ✅ 已解决 | switchbattery **1.0.0.30**（`80756ABB`）+ swbatt **v6**（`F09CC217`）；I2C 稳定（`I2C_C000_Timeouts=34928` 不再增长、gauge/charger 0 错误、`PdFailures=0`）；图标/充电状态实时、拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
+| GPU / TDR / KMD 基础 | ✅ 稳定 | 当前 KMD 39.30（`AA6ABA7D`，468,384 B，含只读像素/DC-B trace）+ ARM64 UMD `56143129…`；60 FPS 桌面；`HardwareStatus=0`、`BootGpuMeasuredKhz=729600` |
+| 电池图标 / 充电 | ✅ 已解决 | switchbattery **1.0.0.31 测试版**（`0543E05B`，63,904 B）+ swbatt **v6**（`F09CC217`）；I2C 稳定（`I2C_C000_Timeouts=34928` 不再增长、gauge/charger 0 错误、`PdFailures=0`）；图标/充电状态实时、拔插电正常；当前 `HubResend=0`/`HubResendForce=0` |
 | 风扇 | ⚠️ 仍 100% | 温度回退 40°C 保护；后续接入真实温度 |
 | 息屏/休眠 | ✅ 已关闭 | `VIDEOIDLE`/`STANDBYIDLE` AC/DC=0，`powercfg /hibernate off` |
-| 底座 DP/EDID 链路 | ⚠️ 部分 | 带底座实测：`DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`、`DockConfigured=1`、`DockHubReady=1`；但 `DockDpUp=0`、`DockDpEnable=0`、`DockLastStatus=0xC0000185` |
-| 底座 HDMI 激活 | ❌ 未通 | KMD build39 已加载（F1 多路径等），但 `DockRecFvp` 未出现、`SetTimingsPathCount=1`、`DockSetTargetExternal=0`、`DockSelected=0`、`DockLinkTrained=0`；F13 门控与 `DpAltUp=0` 死锁，待 build39.1 |
-| 底座 USB hub | ❌ 未枚举 | root port 5 报 `Unknown USB Device (Device Descriptor Request Failed)`（`VID_0000&PID_0002`）；dock hub `VID_057E&PID_200C` 仅 PHANTOM、`HardResetCount=4`；HubOn 重发不是当前关键 |
+| 底座 DP/EDID 链路 | ✅ 已通 | 带底座实测 `DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`、`DockConfigured=1`、`DockHubReady=1`；外接显示输出已可用 |
+| 底座 HDMI 视频输出 | ✅ 已解决 | 当前外接显示器 **1920×1080@60Hz** 已由用户目视确认；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 开机自动切外屏（脚本 Width 1920，冷启动自动复测待做）；新 HDMI 显示器整屏蓝是独立未解决问题 |
+| 底座 USB hub | ❌ 未枚举 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub `VID_057E&PID_200C` 仅 PHANTOM；U14 pathmatch 未修好；`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔掉、底座彻底断电均无效；dock USB 审计待取 |
 | USB-C OTG 直插 U盘 | ❌ 未通 | 当前直插 `UsbcState=0`、`UsbcBqReg01=0x10`、`UsbcStatus2=0`；port power/SPDSRC 问题仍在排查 |
 | 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 构建未完成、**未部署** |
 
-**最新实验状态（2026-12-18）**：已离线部署 **KMD build39（`05CCA2B1`）+ switchbattery 1.0.0.27（`5AD58D5B`）** 并带底座实测：底座灯常亮、`DockHpd=1`、`DockConfigured=1`、`DockHubReady=1`，但外接 target 仍未激活、dock hub 仍 PHANTOM；**电池 I2C 已在 switchbattery 1.0.0.30 + swbatt v6 解决（图标/充电正常）**；`ROOT\SWBATT` 第二 Battery 未再出现。详见 `STATUS.md`。
+**最新状态（2026-12-19）**：UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常）；底座 HDMI 视频输出已验证 **1920×1080@60Hz**（KMD 39.30 + ARM64 UMD `56143129…`，用户目视确认）；底座 USB hub 仍未枚举（root port 5 `VID_0000&PID_0002` Problem 43，U14 pathmatch 等均未修好，dock USB 审计待取）。详见 `STATUS.md`、`notes/uefi-build-path-hang-20261219.md`、`notes/os-display-39.30-20261219.md`、`notes/dock-usb-20261219.md`。
 
 ### 1.1 现在是否可以正常运行？
 
-**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR、60 FPS 桌面、**电池图标/充电**稳定；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**手柄滑轨未部署**，**风扇仍 100% 满转**。
+**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR、60 FPS 桌面、**电池图标/充电**稳定；**底座 HDMI 视频输出已解决（当前显示器 1080p60）**；但**底座 USB hub、直插 U盘 OTG 目前仍不能用**，**手柄滑轨未部署**，**风扇仍 100% 满转**；新 HDMI 显示器整屏蓝为独立问题（暂缓）。
 
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
-| 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
+| 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30/v232；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 | ✅ 正常 | switchbattery 1.0.0.30 + swbatt v6；I2C 稳定，图标/充电实时，拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
-| 底座 HDMI 外接显示 | ❌ 还不行 | `DockHpd=1`/`DockConfigured=1`，但 `DockRecFvp` 未出现、`SetTimingsPathCount=1`、`DockSetTargetExternal=0`；F13 门控死锁待 build39.1 |
-| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 descriptor 枚举失败；dock hub 仅 PHANTOM；不是 HubOn 重发问题 |
+| 底座 HDMI 外接显示 | ✅ 已解决 | 当前显示器外接 **1920×1080@60Hz** 已验证；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 自动切外屏，脚本 Width 1920（冷启动自动复测待做） |
+| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub 仅 PHANTOM；U14 pathmatch 未修好；HubResend/Force 已关；等 dock USB 审计 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
 | 手柄滑轨 Joy-Con（直插、不配对） | ⏳ 还不能用 | `swrail` 右滑轨驱动 + ACPI/DSDT 已构建；UEFI 构建未完成、未安装 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
@@ -50,8 +50,8 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 项目 | 目标 | 进度 | 状态 / 下一步 |
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
-| 底座 HDMI 输出 | 底座 HDMI 出图，Win+P/显示设置可见外接 | ~80% | 根因：`recommend_functional` 返回 NO；KMD build38 已实现推荐 target1，**pending 待带底座重启验证** |
-| 底座 USB hub | 底座 U盘/键盘枚举 | ~75% | 根因：HubOn 一次性、Ready 后不重发；switchbattery 1.0.0.25 已加重发，**pending 待验证** |
+| 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | **已解决**：1920×1080@60Hz 已验证（KMD 39.30 + ARM64 UMD）；自动切 1080p 冷启动复测待做 |
+| 底座 USB hub | 底座 U盘/键盘枚举 | ~70% | 仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计待取 |
 | 手柄滑轨（Joy-Con） | 掌机直插左右 Joy-Con 即用、不配对 | ~40% | `swrail`（UART，右 UAR2/左 UART-C）已实现并构建；ACPI/DSDT 已编译（`367C5800...`）；UEFI 时钟/pinmux 构建中，**未部署** |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `SwBatUsbPortInit`/BQ OTG 已加；`PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 已加，待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100% 满转；温度回退 40°C 保护 |
@@ -72,12 +72,12 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 项 | 值 |
 |---|---|
 | 设备 | `ACPI\SWOA0F01\0` → `Tegra X1 (GM20B)`，Status **OK / Started** |
-| KMD | `tegragpurender` 服务 **RUNNING**；驱动版本 **0.1.0.213**，`oem26.inf`，build37/v232 `E70078AB` |
-| UMD / DriverStore | `tegragpuno3d.dll`（`tegragpurender.inf_arm64_*` 配套） |
+| KMD | `tegragpurender` 服务 **RUNNING**；驱动版本 **0.1.0.213**，`oem26.inf`，39.30/v232 trace `AA6ABA7D`（468,384 B） |
+| UMD / DriverStore | `tegragpuno3d.dll`（`tegragpurender.inf_arm64_*` 配套）；当前 ARM64 UMD `56143129…` |
 | 状态 | `HardwareStatus=0`；`BootGpuMeasuredKhz=729600`；`BootGpuRailUv=0xc3500` |
 | 面板 / 桌面 | 720×1280 面板；**60 FPS 桌面（60 Hz VSync）**，不是 Microsoft Basic Display |
 
-GPU 用的是**我们自己的驱动栈**（`ruje0504-2/mesa-switch-woa` 的 KMD + 配套 UMD）；当前加载 build37/v232，含 dock 显示修复的 **build38 尚未加载**。GPU 桌面正常与 60FPS 不受底座/性能问题影响；详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
+GPU 用的是**我们自己的驱动栈**（`ruje0504-2/mesa-switch-woa` 的 KMD + 配套 UMD）；当前加载 KMD 39.30/v232 与 ARM64 UMD `56143129…`，dock 外接显示已可用（当前显示器 1920×1080@60Hz）。GPU 桌面正常与 60FPS 不受底座 USB/性能问题影响；详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
 
 ---
 
@@ -116,7 +116,7 @@ Switch-OLED-WoA/
 ## 3. 硬件与软件基线
 
 - 主机：Nintendo Switch OLED（Aula，Tegra X1+ / T210B01），`RsrcDockChip=0x2120`、`RsrcDockBoardId=0x40000`
-- 系统：Windows 11 ARM64（UEFI v4，基于 `windows-switch`；`usb-win11only.patch` 已应用）
+- 系统：Windows 11 ARM64（UEFI = pathmatch U14 DEBUG，基于 `windows-switch` + `usb-win11only`；当前 SD `bl33.bin` `D7BF6FF9…`；UEFI 构建必须保持 20 字符 WORKSPACE 路径，见 `notes/uefi-build-path-hang-20261219.md`）
 - 底座：原装 dock，AC 供电，HDMI 接 Philips 24E2G2200（`PHLC39E`），USB 口接 U盘/键盘
 - 已知硬件限制：**底座不能热插拔**；拔插后底座 LED 灭、状态机状态残留，需要整机重启
 - 固件：`\tegra210b01_xusb_firmware` 需在 FAT 根（UEFI 加载）
@@ -127,11 +127,13 @@ Switch-OLED-WoA/
 
 | 组件 | 当前运行/基线 | SHA-256 前缀 | 大小 |
 |---|---|---|---|
-| KMD build37 / v232 | 已验证稳定 | `E70078AB` | 424,352 B |
-| KMD build38 | pending，未验证 | `BF6CC706` | 424,864 B |
-| switchbattery 1.0.0.23 | 当前运行 | `4ACAEA78` | 52,128 B |
-| switchbattery 1.0.0.25 | pending，未验证 | `BEF94C40` | 54,688 B |
-| swbatt v5 | 当前运行 | `EDD739D9` | 40,864 B |
+| KMD 39.30 / v232（trace） | 当前运行 | `AA6ABA7D` | 468,384 B |
+| KMD 39.30（pre-trace） | 备份 `.b3930` | `13EDD4DC` | 467,360 B |
+| UMD `TegraGpuD3DVk.dll` ARM64 | 当前运行 | `56143129` | 2,245,024 B |
+| switchbattery 1.0.0.31 测试版 | 当前运行；`HubResend=0`/`HubResendForce=0` | `0543E05B` | 63,904 B |
+| switchbattery 1.0.0.30 | 备份 `.b30` | `80756ABB` | 62,880 B |
+| swbatt v6 | 当前运行 | — | — |
+| UEFI pathmatch U14 DEBUG（bl33） | 当前运行；内屏正常 | `D7BF6FF9` | 923,568 B |
 
 ---
 
@@ -139,21 +141,20 @@ Switch-OLED-WoA/
 
 完整证据见 `notes/dock-status-for-gemini-20261217.md`；结论来自 `dock-display` / `dock-usb` 两个子智能体与 lead 的交叉核对。
 
-### 4.1 显示：Windows 不激活 dock target 1
+### 4.1 显示：已解决（底座 HDMI 外接 1080p60）
 
-- **已通**：`DockOpenStatus=0`、`DockClaim/DpEnable/Clock/Aux=0`、`DockHpd=1`、`DockAuxReady=1`、`DockCaps/EdidResult=0`、`DockDiscoverMask=3`、`DockConnected=1`、`DockModes=3`、`DockNotified=1`、`DockNotifyChildStatus=0`；`PHLC39E` monitor **Started**。
-- **卡点**：OS 只反复提交集成 target0：`DockSetTargetTarget=0`、`DockSetTargetExternal=0`、`DockSetTargetMode=0`、`DockSelected=0`、`DockLinkTrained=0`；`TgGpuDockSetTarget(target=1)` 从未被调用；Win+P/DisplaySwitch 看不到/切不到外接。
-- **根因判断**：`panel_vidpn.c` 的 `recommend_functional` 无条件返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`，不填充 `hRecommendedFunctionalVidPn`，HPD 后 OS 拿不到包含 target1 的 functional VidPn。
-- **修复（build38，待验证）**：在 `recommend_functional` 中按底座连接状态推荐 source0→target1（未连接时 target0），用 `add_source`/`add_target` + `pfnGetTopology`/`pfnCreateNewPathInfo`/`pfnAddPath`；加 `DockRecFvp*` trace。
-- **注意**：当前 KMD 单 source，推荐的是**外接单屏**（Extend 双屏不支持）；**禁止**在 `open_port`/`d->Gate` 内停面板（build28/29 曾因此 BSOD）。
+- **已解决**：KMD 39.30（`AA6ABA7D…`）+ ARM64 UMD `56143129…`；V3（source0→target1）后外接显示器出完整桌面，DWM 稳定。
+- **2026-12-19 验证**：外接 **1920×1080@60Hz** 已由用户目视确认正常；CCD active path 为 source0 1920×1080 → target1 1920×1080；KMD `DockSetTargetMode=2`、`DockSetTargetExternal=1`、`DockSelected=1`、`DockLinkTrained=1`；`ExtMpoW/H=1920/1080`、`ExtMpoPitch=7680`、`ExtMpoCalls` 持续增长、`ExtMpoRejects=0`、`ExtMpoStatus=0`；DWM 稳定。
+- **自动切换**：`OsEnumAutoDock` 开机自动切外屏已启用；`host-tools/osenum/run_auto_dock.ps1` 已由 `-Width 1280` 改为 `-Width 1920`（冷启动自动复测待做）。
+- **独立未解决**：新 HDMI 显示器在 Windows 下整屏蓝（换 720p/1080p 均蓝，OS 截图为正常 1920×1080 桌面）；这是该显示器/EDID/线材/口的独立问题，用户暂缓，不影响当前显示器的视频输出结论。
+- **历史记录（build38 前）**：曾因 `panel_vidpn.c` 的 `recommend_functional` 未填充 `hRecommendedFunctionalVidPn`，OS 不提交 target1；后续 KMD build38/39.30 修复并验证。当前 KMD 单 source，推荐的是**外接单屏**（Extend 双屏不支持）；**禁止**在 `open_port`/`d->Gate` 内停面板（build28/29 曾因此 BSOD）。
 
-### 4.2 USB：dock hub 不枚举
+### 4.2 USB：dock hub 仍未枚举
 
-- **现象**：`DockPhase=10`、`DockConfigured=1`、`DockHubReady=1`，但 `VID_057E&PID_200C` Generic USB Hub **Disconnected**，`USB\VID_0000&PID_0002` **Problem 43**；`DiskDrive` 无 U盘。
-- **关键时间线**：唯一一次 hub Started 是 switchbattery 1.0.0.19（20:13:30，DP 线接着）；20:19:36 拔掉 DP 线后同一驱动下 hub 变 Disconnected，之后 1.0.0.20/21/23 多轮底座启动都未再 Started。
-- **根因判断**：`HubOn` 只在进入 `SwDockReady` 前发一次；Ready 阶段 `SwDockTick` 只读 0x18，不重发 HubOn；DP/HPD 掉线后 dock 关 hub，恢复后无人重使能。`DockHubReady=1` 只是 `hub_ready=!old_hub`，不代表 USB 枚举。
-- **修复（1.0.0.25，待验证）**：`SwBatDockPoll` 在 `SwDockReady` 每 ~5s 重新进入 `SwDockHubDelay`（重置 `not_before=Now+100`、`deadline=Now+5000`）重发 HubOn，加 `DockOldHub`/`DockHubResend` trace；Sink 转换先调用 `SwBatConfigureSink`（3000mA）对齐 WinX。
-- **上游对照**：`bm92_dock.h` 与 WinX `11f0045` 仅差 Aula lanes（本地 2、上游 4）；HubOn/SwDockHub 状态机相同。`mesa-switch-woa` README 明确把 “dock/DP output” 列为未解决；`windows-switch` README 把 dock 列为待测；`winx` 没有 KMD dock 代码。**没有现成可用的完整上游 dock 实现**。
+- **最新（2026-12-19）**：根端口 5 `USB\VID_0000&PID_0002\4&355858D2&0&5` Problem 43 / `CM_PROB_FAILED_POST_START`；dock hub `USB\VID_057E&PID_200C\MSFT20FW1000` 仅 PHANTOM；无鼠标/键盘/U 盘 HID。
+- **UEFI U14**：pathmatch U14 `D7BF6FF9…` 已正常开机，但 `XuPads` 修改没有修好 hub；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；root-hub 重启一次、HDMI 拔掉冷启动、底座彻底断电冷启动均无效。
+- **下一步**：等 dock USB 审计报告；必要时按审计做 U7 Linux golden dump；不要热插拔底座、不要反复 restart 根 hub；详见 `notes/dock-usb-20261219.md`。
+- **历史记录**：`DockHubReady=1` 只表示 HubOn ACK，不代表 USB hub 枚举；`HubOn` 只在进入 `SwDockReady` 前发一次，Ready 阶段未必重发；1.0.0.25 曾加重发并后续加入 `HubResendForce` 测试，均未让 hub 枚举；`bm92_dock.h` 与 WinX 上游 HubOn/SwDockHub 状态机相同，无现成完整 dock 实现可复用。
 
 ### 4.3 直插 U盘（OTG）备注
 
@@ -172,7 +173,7 @@ Switch-OLED-WoA/
 - **switchbattery 是 PnP 驱动**：`sc stop switchbattery` 返回 1052；`pnputil /restart-device ACPI\SWOA0301` 曾挂起；离线换卡最稳。
 - **xHCI 重启**（`ACPI\PNP0D10`）可能挂起。
 - **底座不能热插拔**：测试底座必须**整机重启**（带 AC + HDMI + U盘）。
-- **SSH 在 session 0**：`DisplaySwitch`/`SetDisplayConfig`/`SendKeys` 需要 console session 1（计划任务 Interactive），即便如此本次也未触发 target1。
+- **SSH 在 session 0**：`DisplaySwitch`/`SetDisplayConfig`/`SendKeys` 需要 console session 1（`launch1.ps1` + 计划任务）；`osenum.ps1` 的 apply V3 已成功（当前 1920×1080@60Hz）。
 - **不要**在 `open_port`（持有 `d->Gate`）里调用 `TgGpuPanelSetTargetActive(FALSE)`；build28/29 因此 BSOD（`VIDEO_SCHEDULER_INTERNAL_ERROR`）。
 
 `scripts/` 保留了构建与部署脚本（证书口令已脱敏为 `<REDACTED_PASSWORD>`，自行替换）。
@@ -202,9 +203,10 @@ Switch-OLED-WoA/
 
 ## 8. 尚未完成 / 下一步
 
-- [ ] 带底座 + HDMI + U盘重启，验证 KMD38 `DockRecFvp*`/`DockSetTargetExternal=1`/`DockSelected=1`/`DockLinkTrained=1` 是否出图；
-- [ ] 同一次验证 switchbattery 1.0.0.25 `DockHubResend`、`DockOldHub`、`VID_057E` hub Started；
-- [ ] 若显示仍不切：检查 `DockRecFvp` 是否存在/OS 是否拒绝未 pin 的推荐，必要时 pin preferred mode 或采用 HPD 通知调整；
-- [ ] 若 hub 仍不枚举：考虑 HPD 感知重发/在 DP 后重发，对齐 `SwBatConfigureSink`；
+- [x] 底座 HDMI 视频输出：**1920×1080@60Hz 已验证**（KMD 39.30 + ARM64 UMD `56143129…`；DWM 稳定；用户目视确认）；
+- [ ] 自动切外屏 1080p 冷启动复测（`run_auto_dock.ps1 -Width 1920`）；
+- [ ] 底座 USB hub：仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔出、底座断电均无效；等 dock USB 审计，必要时 U7 Linux golden dump；
 - [ ] 直插 U盘 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定；
+- [ ] 手柄滑轨 Joy-Con 直插；
 - [ ] 风扇真实温度接入；
+- [ ] 新 HDMI 显示器整屏蓝（独立问题，暂缓）；
