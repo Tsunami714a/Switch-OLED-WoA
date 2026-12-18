@@ -1,0 +1,35 @@
+--- a/src/swbatt/swbatt.c
++++ b/src/swbatt/swbatt.c
+@@ -1465,6 +1465,11 @@
+     ULONG addr = ADDR_PD << 1, poll;
+     BOOLEAN ok = FALSE;
+ 
++    /* v6 W1: I2C1 is owned by tegra210i2c/switchbattery. Never touch the
++     * controller here, exactly like Transfer() above. */
++    UNREFERENCED_PARAMETER(value);
++    return FALSE;
++
+     g_i2c[R_CMD_ADDR0] = addr | ADDR0_READ;
+     g_i2c[R_CNFG] = DEBOUNCE_4T | NEW_MASTER_FSM | CMD1_READ;
+     g_i2c[R_FIFO_CONTROL] = FIFO_FLUSH;
+@@ -1597,6 +1602,11 @@
+ {
+     ULONG addr = ADDR_PD << 1, poll, words = (n + 3) / 4, got = 0;
+     BOOLEAN ok = FALSE;
++
++    /* v6 W1: no direct I2C1 register access from swbatt. */
++    UNREFERENCED_PARAMETER(buf);
++    UNREFERENCED_PARAMETER(n);
++    return FALSE;
+ 
+     g_i2c[R_CMD_ADDR0] = addr | ADDR0_READ;
+     g_i2c[R_CNFG] = DEBOUNCE_4T | NEW_MASTER_FSM | CMD1_READ;
+@@ -1696,7 +1706,7 @@
+     }
+     if (!PdRead(PD_FW_TYPE, &type) || !PdRead(PD_FW_REV, &rev) || !PdRead(PD_CONFIG1, &config) ||
+             !PdRead(PD_VENDOR_CONFIG, &vendor) || !ChgRead(CHG_REVISION, &chg)) {
+-        LogText("usb: BM92T or charger read FAILED, port power not used\r\n");
++        LogText("usb: BM92T/charger read FAILED (swbatt I2C1 off), port power not used\r\n");
+         return;
+     }
+     LogText("usb: bm92t type/rev/config1/vendor ");

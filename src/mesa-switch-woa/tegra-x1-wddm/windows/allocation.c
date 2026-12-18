@@ -591,7 +591,8 @@ NTSTATUS APIENTRY TgGpuDdiGetStandardAllocationDriverData(HANDLE context,
     if (!primary && !shadow)
         return STATUS_NOT_SUPPORTED;
     if ((primary && (!args->pCreateSharedPrimarySurfaceData ||
-                     args->pCreateSharedPrimarySurfaceData->VidPnSourceId != 0)) ||
+                     (args->pCreateSharedPrimarySurfaceData->VidPnSourceId != 0 &&
+                      args->pCreateSharedPrimarySurfaceData->VidPnSourceId != 1))) ||
         (shadow && !args->pCreateShadowSurfaceData))
         return STATUS_INVALID_PARAMETER;
     const UINT width = primary ? args->pCreateSharedPrimarySurfaceData->Width : args->pCreateShadowSurfaceData->Width;

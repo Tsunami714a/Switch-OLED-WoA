@@ -167,6 +167,9 @@ enum { SwBatErista, SwBatLite, SwBatIowa, SwBatAula };
 #define VDO_DP_PIN_D            (1u << 3)
 #define DPALT_NOTIFY_POLLS      10              /* re-notify every 5 s while up */
 #define DPALT_HOST_POLLS        4               /* v8: try DP 2 s after VBUS on */
+/* 1.0.0.30 B8: DpUp is refreshed during a PD backoff only this long after the
+ * last successful PD read (KMD's own freshness rule is 7 s). */
+#define PD_UP_FRESH_MS          10000u
 
 typedef enum _USBC_STATE { UsbcIdle = 0, UsbcHost = 1, UsbcSink = 2 } USBC_STATE;
 
@@ -193,6 +196,7 @@ typedef struct _SWBAT_DEVICE {
     BOOLEAN DpUp;
     ULONG DpTries, DpUps, DpNotifyPolls;
     ULONG DpHostPolls;                          /* v8: polls since VBUS on */
+    ULONG DpNotifyCount;
     USHORT DpStatus;
     PCALLBACK_OBJECT DpCallback;
     /* WinX bm92_dock state */
@@ -204,12 +208,16 @@ typedef struct _SWBAT_DEVICE {
     BOOLEAN HubResendEnabled;
     ULONG HubResendMax, DockResendCount, DockResends;
     BOOLEAN DockHpdPrev;
+    USHORT PendingAlert;
     ULONG DockHeartbeat, DockI2cErrors;
     ULONG PdFailures, PdResets;
     ULONGLONG PdBackoffUntil;
+    ULONGLONG LastPdOkTick;                     /* 1.0.0.30 B8: ms of last successful PD read */
     ULONGLONG DockInputRetryAt;
     /* v13 A/B knobs: PdPoll=0 stops all BM92T I2C; PdReset=0 skips SYS_RESET */
     BOOLEAN PdPollEnabled, PdResetEnabled, PdResetBlocked;
+    /* 1.0.0.29 S2: adopt DP Alt already entered by UEFI */
+    BOOLEAN AdoptInheritedDp;
 } SWBAT_DEVICE, *PSWBAT_DEVICE;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SWBAT_DEVICE, SwBatGetDevice)
 
@@ -570,6 +578,10 @@ static VOID SwBatDpSetUp(PSWBAT_DEVICE Dev, BOOLEAN Up, USHORT DpStatus)
         SwBatTrace(L"DpAltUp", Up ? 1 : 0);
         SwBatTrace(L"DpAltDpStatus", DpStatus);
     }
+    if ((++Dev->DpNotifyCount % 10u) == 0u) {
+        SwBatTrace(L"DpNotifyCount", Dev->DpNotifyCount);
+        SwBatTrace(L"DpNotifyLastUp", Up ? 1u : 0u);
+    }
     SwBatDpNotify(Dev);
 }
 
@@ -607,11 +619,25 @@ static BOOLEAN SwBatPdUsable(PSWBAT_DEVICE Dev)
     return KeQueryInterruptTime() / 10000u >= Dev->PdBackoffUntil;
 }
 
+/* 1.0.0.30 B8: a DpUp refresh is only trustworthy while the PD I2C path
+ * answered recently. During a backoff the state machine is frozen, so a dock
+ * that was unplugged meanwhile would otherwise keep the KMD callback fresh for
+ * the whole backoff (30 s, or forever while I2C is dead). */
+static BOOLEAN SwBatPdUpFresh(PSWBAT_DEVICE Dev, ULONGLONG Now)
+{
+    return Dev->LastPdOkTick != 0 && Now >= Dev->LastPdOkTick &&
+           (Now - Dev->LastPdOkTick) < PD_UP_FRESH_MS;
+}
+
 static VOID SwBatPdNoteOk(PSWBAT_DEVICE Dev)
 {
+    ULONGLONG Now = KeQueryInterruptTime() / 10000u;
     Dev->PdFailures = 0;
     Dev->PdBackoffUntil = 0;
     Dev->PdResetBlocked = FALSE;
+    Dev->LastPdOkTick = Now;
+    SwBatTrace(L"PdI2cError", 0);
+    SwBatTrace(L"LastPdOkTickLo", (ULONG)Now);
 }
 
 static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
@@ -628,7 +654,6 @@ static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
     Dev->PdFailures++;
     SwBatTrace(L"PdI2cError", (ULONG)Status);
     SwBatTrace(L"PdFailures", Dev->PdFailures);
-    SwBatTrace(L"PdBackoffMs", Backoff);
     if (Dev->PdFailures >= 3) {
         Dev->PdFailures = 0;
         if (Dev->PdResetEnabled && !Dev->PdResetBlocked) {
@@ -653,6 +678,7 @@ static VOID SwBatPdNoteFail(PSWBAT_DEVICE Dev, NTSTATUS Status, ULONGLONG Now)
         }
     }
     Dev->PdBackoffUntil = Now + Backoff;
+    SwBatTrace(L"PdBackoffMs", Backoff);
 }
 
 /* ALERT is read-to-clear: OR of all bits seen until one of Want, 0 on timeout. */
@@ -1009,25 +1035,40 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
     }
     if (!SwBatPdUsable(Dev)) {
         SwBatTrace(L"DockPdBackoff", 1);
-        /* Keep the KMD's DpAltUp callback fresh while PD I2C is backed off;
-         * KMD's F13 gate treats a DpAltUp older than 7 s as not configured. */
-        if (Dev->Dock.configured) {
+        /* 1.0.0.30 B8: refresh the KMD's DpAltUp callback while PD I2C is
+         * backed off, but only while the last successful PD read is fresh.
+         * After 10 s without a successful read, stop claiming DP Alt; the KMD
+         * can still see the dock through AUX HPD/EDID and its 7 s freshness
+         * rule for DpUp expires instead of being renewed forever. */
+        if (Dev->Dock.configured && SwBatPdUpFresh(Dev, Now)) {
             SwBatDpSetUp(Dev, TRUE, Dev->Dock.dp_status);
+        } else if (Dev->DpUp) {
+            SwBatTrace(L"DpUpStale", 1);
+            SwBatDpSetUp(Dev, FALSE, 0);
         }
         return;
     }
     s = SwBatRead16(Dev->Pd, BM_ALERT_STATUS, &Alert);
     if (NT_SUCCESS(s)) {
+        /* 1.0.0.29 S3: ALERT is read-to-clear. Keep what we read until a
+         * STATUS1 read also succeeds, so a failed poll cannot lose it. */
+        Dev->PendingAlert |= Alert;
         s = SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
     }
     if (!NT_SUCCESS(s)) {
         Dev->DockI2cErrors++;
         SwBatTrace(L"DockI2cErrors", Dev->DockI2cErrors);
+        if (Dev->PendingAlert) {
+            SwBatTrace(L"DockAlertLost", Dev->PendingAlert);
+        }
         SwBatPdNoteFail(Dev, s, Now);
         return;
     }
     SwBatPdNoteOk(Dev);
     Before = Dev->Dock.phase;
+    Alert = Dev->PendingAlert;
+    Dev->PendingAlert = 0;
+    Dev->Dock.adopt_inherited = Dev->AdoptInheritedDp ? 1 : 0;
     Stop = Dev->Stopping || (Dev->Usbc != UsbcSink);
     Result = SwDockTick(&Dev->Dock, &Io, SwBatAula, Alert, S1, Now, Stop);
     SwBatTrace(L"DockOldHub", Dev->Dock.old_hub ? 1u : 0u);
@@ -1042,6 +1083,9 @@ static VOID SwBatDockPoll(PSWBAT_DEVICE Dev)
         SwBatTrace(L"DockNintendo", Dev->Dock.nintendo ? 1u : 0u);
         SwBatTrace(L"DockConfigured", Dev->Dock.configured ? 1u : 0u);
         SwBatTrace(L"DockHubReady", Dev->Dock.hub_ready ? 1u : 0u);
+        if (Dev->AdoptInheritedDp && Dev->Dock.configured && Dev->Dock.phase == SwDockReady) {
+            SwBatTrace(L"DockAdoptInherited", 1);
+        }
     }
     Hpd = (Dev->Dock.dp_status & BM_DP_SIGNAL_ON) != 0;
     HpdRise = Hpd && !Dev->DockHpdPrev;
@@ -1199,7 +1243,11 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
     }
     if (!SwBatPdUsable(Dev)) {
         SwBatTrace(L"UsbcPdBackoff", 1);
-        if (Dev->DpUp) {
+        /* 1.0.0.30 B8: same 10 s freshness rule as SwBatDockPoll. */
+        if (Dev->DpUp && !SwBatPdUpFresh(Dev, Now)) {
+            SwBatTrace(L"DpUpStale", 1);
+            SwBatDpSetUp(Dev, FALSE, 0);
+        } else if (Dev->DpUp) {
             SwBatDpSetUp(Dev, TRUE, Dev->DpStatus);
         }
         return;
@@ -1217,7 +1265,16 @@ static VOID SwBatUsbcPoll(PSWBAT_DEVICE Dev)
         return;
     }
     SwBatPdNoteOk(Dev);
-    (VOID)SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
+    Status = SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
+    if (!NT_SUCCESS(Status)) {
+        /* 1.0.0.29 S1: an unknown charger state is not "the partner stopped
+         * supplying power". Never flip the role or drop DP Alt on a failed
+         * read; retry on the next poll. */
+        SwBatTrace(L"UsbcChargerReadFail", (ULONG)Status);
+        Dev->HostStreak = Dev->SinkStreak = 0;
+        return;
+    }
+    SwBatTrace(L"UsbcChargerReadFail", 0);
     Inserted = (S1 & BM_INSERT) != 0;
     PartnerPower = ((Sys >> 6) & 3) == 1 || ((Sys >> 6) & 3) == 2;     /* BQ sees input power */
     /* A sink/OTG device (USB flash drive) can report INSERT without SRC_MODE or
@@ -1375,8 +1432,14 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
     Dev->PdFailures = 0;
     Dev->PdBackoffUntil = 0;
     Dev->PdResetBlocked = FALSE;
+    Dev->LastPdOkTick = 0;
     Dev->PdPollEnabled = SwBatRegGet(L"PdPoll", 1) != 0;
-    Dev->PdResetEnabled = SwBatRegGet(L"PdReset", 1) != 0;
+    /* 1.0.0.29 S4: a timed-out SYS_RESET write may still have reset BM92T;
+     * default off, enable only for a deliberate recovery test. */
+    Dev->PdResetEnabled = SwBatRegGet(L"PdReset", 0) != 0;
+    Dev->AdoptInheritedDp = SwBatRegGet(L"AdoptInheritedDp", 1) != 0;
+    Dev->PendingAlert = 0;
+    Dev->DpNotifyCount = 0;
     Dev->HubResendEnabled = SwBatRegGet(L"HubResend", 0) != 0;
     Dev->HubResendMax = SwBatRegGet(L"HubResendMax", 2);
     if (Dev->HubResendMax > 8) {
@@ -1387,6 +1450,9 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
     SwBatTrace(L"PdPollEnabled", Dev->PdPollEnabled ? 1u : 0u);
     SwBatTrace(L"PdResetEnabled", Dev->PdResetEnabled ? 1u : 0u);
     SwBatTrace(L"DpAllowed", Dev->DpAllowed ? 1u : 0u);
+    SwBatTrace(L"AdoptInheritedDp", Dev->AdoptInheritedDp ? 1u : 0u);
+    SwBatTrace(L"PdUpFreshMs", PD_UP_FRESH_MS);
+    SwBatTrace(L"DpUpStale", 0);
     if (!Dev->PdPollEnabled) {
         /* A/B isolation: no BM92T/PD/DP I2C at all; keep the charger safe
          * (charge mode, no VBUS out) and let the battery timer read BQ/gauge. */
@@ -1397,7 +1463,13 @@ static VOID SwBatUsbcStart(PSWBAT_DEVICE Dev)
         SwBatTrace(L"DbgStage", 22);
         return;
     }
-    (VOID)SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
+    {
+        NTSTATUS Cs = SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
+        if (!NT_SUCCESS(Cs)) {
+            SwBatTrace(L"UsbcChargerReadFail", (ULONG)Cs);
+            Sys = 0;
+        }
+    }
     SwBatTrace(L"DbgStage", 21);
     (VOID)SwBatRead16(Dev->Pd, BM_STATUS1, &S1);
     (VOID)SwBatRead16(Dev->Pd, BM_STATUS2, &S2);
@@ -1476,6 +1548,7 @@ static NTSTATUS SwBatReadStatus(PSWBAT_DEVICE Dev, PBATTERY_STATUS Out)
         GaugeStatus = SwBatRead16(Dev->Gauge, GAUGE_VCELL, &Vcell);
     }
     if (NT_SUCCESS(GaugeStatus)) {
+        SwBatTrace(L"LastGaugeError", 0);
         GaugeOk = TRUE;
         Percent = Soc >> 8;
         if (Percent > 100) {
@@ -1487,6 +1560,8 @@ static NTSTATUS SwBatReadStatus(PSWBAT_DEVICE Dev, PBATTERY_STATUS Out)
 
     Status = SwBatReadRegs(Dev->Charger, CHARGER_SYSSTAT, &Sys, 1);
     if (NT_SUCCESS(Status)) {
+        SwBatTrace(L"LastChargerError", 0);
+        SwBatTrace(L"LastChargerOkTickLo", (ULONG)(KeQueryInterruptTime() / 10000u));
         ChargerOk = TRUE;
         VbusStat = (Sys >> 6) & 3;
         ChrgStat = (Sys >> 4) & 3;
@@ -1702,6 +1777,9 @@ NTSTATUS SwBatEvtSelfManagedIoInit(WDFDEVICE Device)
     BATTERY_STATUS First;
     NTSTATUS Status;
 
+    { ULONGLONG T0 = KeQueryInterruptTime();
+      SwBatTrace(L"SbStartTickLo", (ULONG)T0);
+      SwBatTrace(L"SbStartTickHi", (ULONG)(T0 >> 32)); }
     Status = SwBatOpenTarget(Device, Dev->GaugeId, &Dev->Gauge);
     SwBatTrace(L"OpenGaugeStatus", (ULONG)Status);
     if (!NT_SUCCESS(Status)) {
@@ -1910,7 +1988,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
         RtlCopyMemory(&SwBatParamsPath[RegistryPath->Length / sizeof(WCHAR)], L"\\Parameters", sizeof(L"\\Parameters"));
         (VOID)RtlCreateRegistryKey(RTL_REGISTRY_ABSOLUTE, SwBatParamsPath);
     }
-    SwBatTrace(L"DriverVersion", 28);
+    SwBatTrace(L"DriverVersion", 30);
 
     WDF_DRIVER_CONFIG_INIT(&Config, SwBatEvtDeviceAdd);
     return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &Config, WDF_NO_HANDLE);

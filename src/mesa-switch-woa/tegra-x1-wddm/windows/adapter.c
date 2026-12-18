@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+﻿/* SPDX-License-Identifier: MIT
  * WDDM lifecycle follows Microsoft's render/compute-only samples and WDK.
  * Retain the POST display/power policy. Resource-only StartDevice performs no
  * GPU MMIO; the explicit hardware hookup delegates GPU ownership to hardware.c.
@@ -9,6 +9,8 @@
 #include "query.h"
 #include "submit_ddi.h"
 #define TAG 0x44674754u
+extern void TgGpuRecordValue(const char *,long);
+extern void TgGpuResetTripwires(void);
 
 /* Symbol for offline kernel dumps. Add/Remove own the pointer's lifetime. */
 TG_GPU_ADAPTER *volatile g_TgGpuAdapterForDump;
@@ -110,6 +112,7 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
 {
     TG_GPU_ADAPTER *a=context;NTSTATUS status,cleanup;
     PAGED_CODE();
+    TgGpuRecordValue("KmdCanaryDdiStart",3929);
     ULONG bytes=TgGpuDxgkInterfaceBytes(dxgk);
     if(!a || !start || !sources || !children || !bytes ||
        !dxgk->DxgkCbGetDeviceInformation || !dxgk->DxgkCbMapMemory || !dxgk->DxgkCbUnmapMemory ||
@@ -118,6 +121,12 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
     if(a->State!=TgGpuAdapterAdded || a->EngineReady || a->QueueReady || a->Hardware.Engine ||
        a->Worker.Thread || a->Dock.Thread || a->Platform.Bridge || a->Platform.Resources ||
        a->Tables.Memory.Handle || mapped(a))return STATUS_INVALID_DEVICE_STATE;
+    /* build39.3: reset here too. This function is reached both by the render
+     * start_device wrapper and by any caller that invokes the registered base
+     * StartDevice directly. */
+    TgGpuResetTripwires();
+    TgGpuRecordValue("KmdCanaryDdiAfterReset",3929);
+    TgGpuDockTraceReset(a);
     *sources=*children=0; /* Render only; retain the existing POST display. */
     a->State=TgGpuAdapterStarting;
     TgGpuCopyDxgkInterface(&a->Engine.Dxgk,dxgk,bytes);
@@ -141,6 +150,19 @@ NTSTATUS APIENTRY TgGpuDdiStartDevice(PVOID context,DXGK_START_INFO *start,
      */
     a->Engine.AdapterLuid=start->AdapterLuid;a->Engine.AdapterIdentityReady=TRUE;
     a->State=TgGpuAdapterReady;
+    /* Build39.3: advertise the dock child from the base StartDevice too, so
+     * the first QueryChildRelations already gets *children=2. The render
+     * wrapper repeats this with the final Boot.TargetId. */
+    TgGpuRecordValue("KmdCanaryDdiDockAvail",a->Resources.DockAvailable?1:0);
+    TgGpuRecordValue("KmdCanaryDdiBoard",(long)a->Resources.DockBoard);
+    /* 39.17: expose 2 sources (s0=internal, s1=external) and fixed 2 children
+     * from the base StartDevice too, matching the wrapper. */
+    a->Dock.Target=a->Panel.Boot.TargetId==0?1:0;
+    a->Dock.Reported=TRUE;
+    *sources=2;
+    *children=2;
+    TgGpuRecordValue("SourceCount",2);
+    TgGpuRecordValue("KmdCanaryDdiChildren",(long)*children);
     return STATUS_SUCCESS;
 fail:
     cleanup=TgGpuDdiStopDevice(a);

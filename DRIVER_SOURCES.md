@@ -44,16 +44,21 @@
 - `bm92_dock.h` 文件头声明：
   - `SPDX-License-Identifier: GPL-2.0-or-later`
   - 改编自 CTCaer 的 `bm92txx.c`（Copyright 2020-2023 CTCaer），Switchroot kernel `2d0059fd3167a8df756de2aa0489d4aa70a9fc15`；板级 lane 数来自 DTS `cf785c4c176499b301170d79fe57b77f365b73cd`。
-- 本地 `src/switchbattery/switchbattery.c` 为当前 **1.0.0.25** 源码（`F:\switch-woa\build\switchbatt-test\switchbattery.c`）；相对 WinX 基础版本的本地演进包括（按版本）：
+- 本地 `src/switchbattery/switchbattery.c` 为当前 **1.0.0.30** 源码（`F:\switch-woa\build\switchbatt-30-pkg\switchbattery.c`）；相对 WinX 基础版本的本地演进包括（按版本）：
   - 1.0.0.18 → 1.0.0.20：SwitchBattery 合并 WinX `bm92_dock`、DP Alt 回调、电池/充电逻辑；
   - 1.0.0.21–1.0.0.24：OTG port power（`SwBatUsbPortInit`、PX3/PK5、BQ OTG）、host 判定放宽、`DbgStage`；
-  - 1.0.0.25：`SwBatDockPoll` Ready 后周期重入 `SwDockHubDelay` 重发 HubOn、`DockOldHub`/`DockHubResend` trace、Sink 先调 `SwBatConfigureSink`。
+  - 1.0.0.25：`SwBatDockPoll` Ready 后周期重入 `SwDockHubDelay` 重发 HubOn、`DockOldHub`/`DockHubResend` trace、Sink 先调 `SwBatConfigureSink`；
+  - 1.0.0.26：gauge/charger 独立读取、timer 写 `Dev->Last`、`QueryStatus` 不写 Last；
+  - 1.0.0.27：HubOn 重发默认关闭 + 严格门控 + 回复校验、StopStep/Failed 恢复、`DockInputDone`、PD 1–30 s 退避 + BM92T SYS_RESET、DpAlt 门控；
+  - 1.0.0.28：`DpAltUp` 回调恢复（不再看 `SIGNAL_ON`）、PD 失败保留 Dock/DpUp、`PdResetBlocked`、`PdPoll`/`PdReset` 开关、backoff 期间保持 `DpAltUp`；
+  - 1.0.0.29：S1–S5（charger 读失败不切角色、`AdoptInheritedDp` 默认 1、`PendingAlert`、`PdReset` 默认 0、per-boot 时间戳/错误清除）；配合 swbatt v6 去掉直接 I2C1 访问后，I2C1 超时稳定；
+  - 1.0.0.30：B8（PD 退避期间仅在最后一次成功 PD 读 10 s 内才刷新 `DpUp`，`DpUpStale` trace）、B9（`DriverVersion=30`、INF `DriverVer=1.0.0.30`）；详见 `notes/fix-switchbattery.md` §8。
 - 端口供电/BM92T/BQ 逻辑参考了 `swbatt`（`src/swbatt/swbatt.c`）和 `drv-up1205`（HDH-001 `TegraXusb`/`switchbattery` port power 参考，`Windows-for-Switch-Drivers`）。
 - 许可证：WinX 仓库为 **GPL-2.0**（`LICENSES/winx-GPL-2.0.txt`）；`bm92_dock.h` 为 **GPL-2.0-or-later**（`LICENSES/GPL-2.0-or-later.txt`）；`switchbattery.c` 作为 WinX 衍生文件按 GPL-2.0 分发（如上游另有声明，以 `winx` 为准）。
 
 ## 4. swbatt / swhid 出处
 
-- `swbatt`：基础为 `DanilKhmyrov/windows-switch` 的 `drivers/swbatt/swbatt.c`（GPL-2.0）；本地变体位于 `src/swbatt/swbatt.c`（`build/swbatt-noi2c1`），主要改动：I2C1-off、DP rail supply 预置、GPU PMIC bridge 适配、与 switchbattery 分工。
+- `swbatt`：基础为 `DanilKhmyrov/windows-switch` 的 `drivers/swbatt/swbatt.c`（GPL-2.0）；本地变体位于 `src/swbatt/swbatt.c`（当前 **v6**，`build/swbatt-v6/swbatt.c`，`F09CC217…`），主要改动：I2C1-off（`Transfer`/`PdRead`/`PdReadBytes` 全部不触碰 I2C1 控制器）、DP rail supply 预置、GPU PMIC bridge 适配、与 switchbattery 分工。v6 的已知取舍：gauge/TMP451/ALC5639 失效、风扇恒 100%、软件过温关机与耳机切换失效；v7（经 SB IOCTL/SPB 恢复温度/风扇/过温）评估为**暂不建议改**（当前 UEFI v4 DSDT 无 TMP451 SPB 连接），见 `notes/fix-switchbattery.md` §8.5。
 - `swhid`：基础为 `windows-switch` 的 `drivers/swhid/swhid.c`；本地改动为 I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（`patches/windows-switch-swbatt-swhid.patch`）。
 - 许可证：`windows-switch` 为 **GPL-2.0**（`LICENSES/windows-switch-GPL-2.0.txt`）。
 
@@ -71,5 +76,6 @@
 
 - `patches/dock-kmd-build38.patch`：KMD `dock.c`/`panel_vidpn.c` 当前 diff。
 - `patches/windows-switch-swbatt-swhid.patch`：`windows-switch` 的 `drivers/swbatt/swbatt.c`、`drivers/swhid/swhid.c` 当前 diff。
+- `patches/switchbattery-1.0.0.27.patch`、`-1.0.0.28.patch`、`-1.0.0.29.patch`、`-1.0.0.30.patch`：switchbattery 逐版本 diff（27→28→29→30）；`patches/swbatt-v6.patch`：swbatt v5→v6。
 - `patches/local-host-build.patch`：本地构建相关补丁。
 - `reports/dock-merge-status-20261217.md`、`reports/upstream-fixes-20261217.md`、`notes/dock-*-findings.md`：合并/出处/验证细节。

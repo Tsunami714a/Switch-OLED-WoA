@@ -8,7 +8,7 @@
 #include "dispatch_wait.h"
 
 extern void TgGpuRecordValue(const char *,long);
-extern void TgGpuResetTripwires(void);
+extern void TgGpuRecordValueForce(const char *,long);
 
 static NTSTATUS lock(KMUTEX *gate){return TgGpuWaitForGate(gate,NULL);}
 static VOID unlock(KMUTEX *gate){KeReleaseMutex(gate,FALSE);}
@@ -24,18 +24,53 @@ static bool cancelled(void *p)
 static BOOLEAN owned(const TG_GPU_DOCK *d)
 {return d->Request||d->ClaimUncertain||d->Token||d->Clock.owned||d->Aux.owned||d->Sor.owned||d->Link.owned||d->Video.owned;}
 
+/* AUDIT2 build39.4: poll_port runs every ~250 ms; write a trace value only
+ * when it changes. A sentinel cache is cleared on boot/reset so the first
+ * observation always reaches the registry (canaries/tripwires stay visible). */
+enum {
+    TR_DockFiles, TR_DockBatteryStatus, TR_DockDpUp, TR_DockDpFlags, TR_DockDpEpoch,
+    TR_DockHpd, TR_DockAuxReady, TR_DockConnected, TR_DockModes, TR_DockLinkTrained,
+    TR_DockSelected, TR_DockNotified, TR_DockLinkStep, TR_DockLastStatus,
+    TR_DockHpdGate, TR_DockHpdProbed, TR_DockFlagsGate, TR_DockNotifyAttempt,
+    TR_DockNotifyReady, TR_DockKmdEpoch, TR_DockBatteryValid, TR_DockBatteryLanes,
+    TR_DockProvider, TR_DockCallbackMode, TR_DockInvalidHpdPoll,
+    TR_CanaryPoll, TR_CanaryNotify, TR_CanaryReqCb, TR_CanaryReqIoctl, TR_CanarySetTarget,
+    TR_DockPollCount, TR_DockGateFails, TR_DockPollStage, TR_DockReqPendingOp,
+    TR_DockReqPendingAddr, TR_DockReqPendingMs, TR_DockRetireStatus, TR_DockRetireFails,
+    TR_DockDpCbCount, TR_DockDpCbLastUp, TR_DockDpCbAgeMs, TR_DockGate, TR_DockHpdLatched,
+    TR_Count
+};
+static VOID trace_change(TG_GPU_DOCK *d, ULONG slot, const char *name, LONG value)
+{
+    if (!d || slot >= TR_Count || slot >= RTL_NUMBER_OF(d->TraceCache))
+        return;
+    if (InterlockedCompareExchange(&d->TraceCache[slot], value, value) == value)
+        return;
+    InterlockedExchange(&d->TraceCache[slot], value);
+    TgGpuRecordValue(name, value);
+}
+void TgGpuDockTraceReset(TG_GPU_ADAPTER *a)
+{
+    TG_GPU_DOCK *d = &a->Dock;
+    for (ULONG i = 0; i < RTL_NUMBER_OF(d->TraceCache); ++i)
+        d->TraceCache[i] = 0x7fffffff;
+}
+
 VOID TgGpuDockInitialize(TG_GPU_ADAPTER *a)
 {
     TG_GPU_DOCK *d=&a->Dock;
+    TgGpuRecordValue("KmdCanaryDockInit",3929);
     KeInitializeMutex(&d->Gate,0);KeInitializeMutex(&d->LifeGate,0);
     KeInitializeSpinLock(&d->CacheLock);KeInitializeSpinLock(&d->DpLock);
     KeInitializeEvent(&d->Wake,SynchronizationEvent,FALSE);
     d->Adapter=a;d->Stopping=TRUE;d->Initialized=TRUE;d->PanelReported=TRUE;
     d->RailClaimed=FALSE;d->PanelRestorePending=FALSE;
     d->DockHpd=0;d->HpdProbed=0;
-    /* F14: no other site called TgGpuResetTripwires, so KmdBuild/BootId and
-     * every tripwire sentinel were never written. StartDevice runs at PASSIVE. */
-    TgGpuResetTripwires();
+    d->ConnectIndicated=FALSE;d->ChildIndicatedCount=0;d->QChildStatusCalls=0;d->ActiveSource=0;d->VisSource0=TRUE;d->VisSource1=TRUE;d->DockFlipCalls=0;d->PrimCalls=d->MpoCalls=d->FlipEnterCalls=d->FlipToDockCalls=0;d->DockFlipReapplyCalls=d->DockVideoQueueCalls=d->DockVblankAckCount=0;d->FlipOrigin=0;d->MpoCapsCalls=0;d->CheckMpoCalls=0;d->PresentCalls=0;d->FlipTrIrql=d->FlipTrWait=d->FlipTrPhase=d->FlipTrSync=d->FlipTrVisOut=d->FlipTrLast=0;d->VideoQueueLast=0;d->LastLatchedAddr=0;d->LastLatchedVisible=0;d->PrimResultLast=0;d->PrimAddrLast=0;d->MpoResultLast=0;d->MpoPlaneLast=0;d->MpoEnabledLast=0;d->MpoNativeRejectLast=0;d->MpoFallbackLast=0;d->MpoAddrLast=0;d->PresentResultLast=0;d->PresentBltLast=0;d->PresentWindowLast=0;d->PresentFlipMode=0;d->PresentFlipHandled=0;d->PresentFlipAddr=0;d->PresentFlipResult=0;d->PresentFlipAfterCopy=0;d->PresentDstAddr=0;d->PresentSrcAddr=0;d->PresentDstPitch=0;d->MpoExternalCalls=0;d->MpoPlane1Calls=0;d->MpoEnabled1Calls=0;d->PresentDstScanAddr=0;d->PresentDstScanPitch=0;d->PresentDstResolveFallback=0;d->PresentDstAllocSeg=0;d->PresentDstAllocOff=0;d->PresentDstAllocBytes=0;d->PresentDstAllocWidth=0;d->PresentDstAllocHeight=0;d->PresentDstAllocPitch=0;d->PresentDstAllocFormat=0;d->PresentDstGetStatus=0;d->PresentDstResolveStatus=0;d->PresentShadowToPrimary=0;d->PresentCopySrc=0;d->PresentCopyDst=0;d->PresentCopyStatus=0;d->DstFormat=0;d->DisplayedFormat=0;d->MpoFormatLast=0;d->MpoPitchLast=0;d->PFModeRead=0;d->PFAction=0;d->PresentCopyPitch=0;d->PresentCopyFormat=0;d->PresentSource=0;d->PresentGdi=0;d->PresentPid=0;d->PresentSource0Calls=0;d->PresentSource1Calls=0;d->PresentExternalCalls=0;d->DockLinkStage=0;d->DockFailDesiredMode=0;d->DockFailActiveMode=0;d->DockFailPublished=0;d->DockFailSelected=0;d->DockFailTrained=0;d->DockFailHpd=0;d->DockFailEdid=0;d->DockKeepFrame=0;d->DockKeepFrameResult=0;d->DockLinkPollFailures=0;d->PresentFlipDeferred=0;d->PresentCopyDone=0;d->PresentFlipPending=0;d->PresentFlipPitch=0;d->PresentFlipTries=0;d->PresentCopyDoneTrace=0;d->PresentFlipDeferredTrace=0;d->VideoReady=0;d->VideoModeW=0;d->VideoModeH=0;d->VideoPitch=0;d->VideoAddrLow=0;d->PresentFlipDue=0;d->EnumSawTarget1=d->EnumSawExternal=d->EnumPathsMax=d->EnumCount=0;d->IsSupExtCount=d->IsSupExtResult1=0;d->ValidateSeen=d->CommitSeen=d->SetTimingsSeen=d->SetTargetSeen=0;d->ValidateResultLast=0;
+    d->HpdProbeTime=0;d->HpdReprobeInterval=50000000ULL;
+    d->DpCbCount=0;d->DpCbLastUp=0;d->DpCbTime=0;d->ReqStartTime=0;
+    d->RetireFails=0;d->GateFails=0;
+    TgGpuDockTraceReset(a);
 }
 
 /* Consume a terminal result before any subsequent request. Cancellation and
@@ -90,6 +125,7 @@ static NTSTATUS request(TG_GPU_DOCK *d,PFILE_OBJECT file,ULONG ioctl,const VOID 
     if(d->Request)return STATUS_DEVICE_BUSY;
     if(cancelled(d))return STATUS_CANCELLED;
     if(d->CallbackMode&&ioctl==TG_DOCK_STATUS_IOCTL) {
+        trace_change(d,TR_CanaryReqCb,"KmdCanaryReqCb",3929);
         KIRQL irql;LONG up;ULONG status,epoch;
         ULONGLONG time,now=KeQueryInterruptTime();
         KeAcquireSpinLock(&d->DpLock,&irql);
@@ -101,7 +137,12 @@ static NTSTATUS request(TG_GPU_DOCK *d,PFILE_OBJECT file,ULONG ioctl,const VOID 
             retry=30000000ULL<<shift;
             if(retry>300000000ULL)retry=300000000ULL;
         }
-        if(up&&d->FailedEpoch&&(!d->DpRetryTime||now-d->DpRetryTime>=retry)) {
+        /* 39.10 K1/K2: retry a failed epoch on latched HPD or a low-rate
+         * re-probe, not only on DpUp (which depends on this very reply). */
+        BOOLEAN reprobe=d->HpdProbed&&!d->DockHpd&&
+            (!d->HpdProbeTime||now-d->HpdProbeTime>=d->HpdReprobeInterval);
+        if(d->FailedEpoch&&(up||d->DockHpd||reprobe)&&
+           (!d->DpRetryTime||now-d->DpRetryTime>=retry)) {
             epoch=++d->DpEpoch;d->DpRetryTime=now;
         }
         KeReleaseSpinLock(&d->DpLock,irql);
@@ -113,19 +154,27 @@ static NTSTATUS request(TG_GPU_DOCK *d,PFILE_OBJECT file,ULONG ioctl,const VOID 
          * discovered dock, or the one-time boot probe. The probe is bounded by
          * HpdProbed; after a low HPD, only the existing AUX is polled until an
          * edge re-enables Flags=3. */
-        BOOLEAN gate=up||d->DockHpd||TgGpuDockConnected(d->Adapter)||!d->HpdProbed;
+        /* F13.4: do not include Connected (it stayed true after discovery and
+         * made the gate always true). Real HPD latch, first probe and
+         * switchbattery DpUp are the only reasons to open the DP path;
+         * handheld after the first low-HPD probe keeps Flags=0. */
+        BOOLEAN gate=up||d->DockHpd||!d->HpdProbed||reprobe;
         b.Version=1;b.Flags=gate?3:0;b.Board=d->Adapter->Resources.DockBoard;
         b.Epoch=epoch?epoch:1;b.Lanes=2;b.DpStatus=status;
-        TgGpuRecordValue("DockHpdGate",d->DockHpd?1:0);
-        TgGpuRecordValue("DockHpdProbed",d->HpdProbed?1:0);
-        TgGpuRecordValue("DockFlagsGate",gate?1:0);
+        trace_change(d,TR_DockHpdGate,"DockHpdGate",d->DockHpd?1:0);
+        trace_change(d,TR_DockHpdProbed,"DockHpdProbed",d->HpdProbed?1:0);
+        trace_change(d,TR_DockFlagsGate,"DockFlagsGate",gate?1:0);
+        trace_change(d,TR_DockGate,"DockGate",gate?1:0);
+        trace_change(d,TR_DockHpdLatched,"DockHpdLatched",d->DockHpd?1:0);
         d->BatteryReply=b;
         return STATUS_SUCCESS;
     }
+    trace_change(d,TR_CanaryReqIoctl,"KmdCanaryReqIoctl",3929);
     d->RequestIoctl=ioctl;
     if(ioctl==TG_GPU_IOCTL_PMIC)d->RequestInput=*(const struct tg_gpu_pmic_request *)in;
     NTSTATUS s=TgDockRequestBegin(file,d->Owner,ioctl,in,bytes,bytes,&d->Request);
     if(s!=STATUS_SUCCESS)return s;
+    d->ReqStartTime=KeQueryInterruptTime();
     return complete_request(d,1000);
 }
 static NTSTATUS pmic(TG_GPU_DOCK *d,ULONG op,ULONG address,ULONG write,ULONG value)
@@ -217,6 +266,7 @@ static VOID cache_disconnected(TG_GPU_DOCK *d)
 {
     d->DisconnectPending=TRUE;
     d->DesiredMode=0;d->LinkRetryAfter=0;
+    d->ConnectIndicated=FALSE;
     /* Hot-unplug notifications allow VidMm to retire the old primary. Keep
      * that connection receipt until the actual window fetch has stopped. */
     if(d->Video.owned)return;
@@ -293,6 +343,9 @@ static VOID dp_callback(PVOID context,PVOID up,PVOID status)
     KeAcquireSpinLock(&d->DpLock,&irql);
     if(d->DpUp!=(value?1:0)) { d->DpUp=value?1:0;d->DpEpoch++; }
     d->DpStatus=dp;d->DpTime=now;d->DpRetryTime=0;
+    InterlockedIncrement(&d->DpCbCount);
+    InterlockedExchange(&d->DpCbLastUp,value?1:0);
+    d->DpCbTime=now;
     KeReleaseSpinLock(&d->DpLock,irql);
     KeSetEvent(&d->Wake,IO_NO_INCREMENT,FALSE);
 }
@@ -350,8 +403,10 @@ static VOID drop_provider(TG_GPU_DOCK *d)
 static NTSTATUS open_port(TG_GPU_DOCK *d)
 {
     NTSTATUS s=STATUS_SUCCESS;
+    TgGpuRecordValue("DockOpenStage",1);
     if(d->Provider) {
         s=pmic(d,TG_GPU_PMIC_DP_QUERY,TG_GPU_DP_MAGIC,0,0);
+        TgGpuRecordValue("DockQueryStatus",(long)s);
         if(!NT_SUCCESS(s)&&(s==STATUS_INVALID_PARAMETER||s==STATUS_NOT_SUPPORTED||
                             s==STATUS_ACCESS_DENIED)) {
             /* A provider without the DP-rail ABI (for example SwitchFan
@@ -373,19 +428,25 @@ static NTSTATUS open_port(TG_GPU_DOCK *d)
                (d->Reply.value>>16)!=d->Adapter->Resources.DockBoard)return STATUS_DEVICE_NOT_READY;
             d->Sequence=d->Reply.write>>16;d->ExpectedToken=(d->Sequence+1)&0xffff;
             if(!d->ExpectedToken)d->ExpectedToken=1;
+            TgGpuRecordValue("DockOpenStage",2);
             s=pmic(d,TG_GPU_PMIC_DP_CLAIM,d->ExpectedToken,1,TG_GPU_DP_ABI);TgGpuRecordValue("DockClaimStatus",(long)s);if(s!=STATUS_SUCCESS)return s;
             d->RailClaimed=TRUE;
-            /* Read the actual firmware HPD and DMA handoff, not a board-name guess. */
+            /* Read the actual firmware HPD and DMA handoff. 39.14: HPD is a
+             * monitor power state (sleeping monitors drop HPD) and MUST NOT
+             * fail open_port; read failures/mismatch are traced and skipped. */
+            TgGpuRecordValue("DockOpenStage",3);
             s=pmic(d,TG_GPU_PMIC_DP_SHARED_READ,0x7000319c,d->Token,0);
             TgGpuRecordValue("DockHpdRead1",(long)s);TgGpuRecordValue("DockHpdValue",(long)d->Reply.value);
-            if(s!=STATUS_SUCCESS)return s;
-            if((d->Reply.value&0x45f)!=0x50)return STATUS_DEVICE_CONFIGURATION_ERROR;
+            if(!NT_SUCCESS(s)) TgGpuRecordValue("DockHpdReadFail",1);
+            else if((d->Reply.value&0x45f)!=0x50) TgGpuRecordValue("DockHpdCheck",1);
+            TgGpuRecordValue("DockOpenStage",4);
             s=pmic(d,TG_GPU_PMIC_DP_SHARED_READ,0x6000d700,d->Token,0);
             TgGpuRecordValue("DockHpdRead2",(long)s);
-            if(s!=STATUS_SUCCESS)return s;
-            if(d->Reply.value&2)return STATUS_DEVICE_CONFIGURATION_ERROR;
+            if(!NT_SUCCESS(s)) TgGpuRecordValue("DockHpdReadFail",1);
+            else if(d->Reply.value&2) TgGpuRecordValue("DockHpdCheck",1);
         }
     }
+    TgGpuRecordValue("DockOpenStage",5);
     uint32_t smmu=0,asid=0;
     {BOOLEAN r1=physical_read(d,0x70019010,&smmu);BOOLEAN r2=physical_read(d,0x70019244,&asid);
      TgGpuRecordValue("DockSmmuRead",r1?1:0);TgGpuRecordValue("DockSmmuValue",(long)smmu);
@@ -395,17 +456,25 @@ static NTSTATUS open_port(TG_GPU_DOCK *d)
      if(!r2)return STATUS_IO_DEVICE_ERROR;
      if(!r1&&smmu!=0xFFFFFFFFUL)return STATUS_IO_DEVICE_ERROR;}
     if(smmu!=0xFFFFFFFFUL&&(smmu&1)&&(asid&0x80000000))return STATUS_DEVICE_CONFIGURATION_ERROR;
+    TgGpuRecordValue("DockOpenStage",6);
     if(d->Provider) {
-        s=pmic(d,TG_GPU_PMIC_DP_ENABLE,0x3c,1,d->Token<<16);TgGpuRecordValue("DockDpEnable",(long)s);if(s!=STATUS_SUCCESS)return s;
+        s=pmic(d,TG_GPU_PMIC_DP_ENABLE,0x3c,1,d->Token<<16);TgGpuRecordValue("DockDpEnable",(long)s);
+        /* 39.14: a sleeping/no-input monitor can make DP_ENABLE time out
+         * (0xB5). DP Alt is already up via DpUp/claim; do not fail open_port
+         * here or target1 can never be exposed / link-trained. */
+        if(s!=STATUS_SUCCESS) TgGpuRecordValue("DockDpEnableIgnored",1);
     }
+    TgGpuRecordValue("DockOpenStage",7);
     const struct tg_dock_clock_io clock={d,clock_read,clock_write,now_us,delay_us,cancelled};
     s=lock(&d->Adapter->Queue.DispatchGate);if(s!=STATUS_SUCCESS)return s;
     enum tg_dock_clock_result cr=tg_dock_clock_start(&d->Clock,&clock,d->Adapter->Resources.DockBoard);
     unlock(&d->Adapter->Queue.DispatchGate);TgGpuRecordValue("DockClockResult",(long)cr);if(cr!=TG_DOCK_CLOCK_OK)return STATUS_IO_DEVICE_ERROR;
+    TgGpuRecordValue("DockOpenStage",8);
     const struct tg_dpaux_io aux={d,aux_read,aux_write,now_us,delay_us,cancelled};
     {NTSTATUS as=tg_dpaux_open(&d->Aux,&aux,d->Adapter->Resources.DockBoard!=TG_DP_ICOSA)==TG_AUX_OK?
-        STATUS_SUCCESS:STATUS_IO_DEVICE_ERROR;TgGpuRecordValue("DockAuxResult",(long)as);return as;}
+        STATUS_SUCCESS:STATUS_IO_DEVICE_ERROR;TgGpuRecordValue("DockAuxResult",(long)as);TgGpuRecordValue("DockOpenStage",(long)(as==STATUS_SUCCESS?9:8));return as;}
 }
+
 static NTSTATUS discover(TG_GPU_DOCK *d)
 {
     UCHAR edid[TG_DOCK_EDID_BYTES],caps[16];unsigned bytes,mask;
@@ -458,6 +527,9 @@ static NTSTATUS notify_child(TG_GPU_DOCK *d,ULONG uid,BOOLEAN connected)
     const DXGKRNL_INTERFACE *dxgk=&d->Adapter->Engine.Dxgk;
     NTSTATUS s=dxgk->DxgkCbIndicateChildStatus(dxgk->DeviceHandle,&child);
     TgGpuRecordValue("ChildIndicated",(long)(uid*2+(connected?1:0)));
+    TgGpuRecordValue("ChildIndicateConnected",connected?1:0);
+    TgGpuRecordValue("ChildIndicateReturn",(long)s);
+    TgGpuRecordValue("ChildIndicatedCount",(long)InterlockedIncrement(&d->ChildIndicatedCount));
     return s;
 }
 static BOOLEAN select_panel(PVOID context);
@@ -465,9 +537,10 @@ static VOID notify(TG_GPU_DOCK *d)
 {
     if(cancelled(d))return;
     BOOLEAN ready=InterlockedCompareExchange(&d->NotifyReady,0,0)!=0;
-    if(!ready&&!(d->Reported&&d->Adapter->Panel.ChildReported))return;
-    TgGpuRecordValue("DockNotifyAttempt",1);
-    TgGpuRecordValue("DockNotifyReady",ready?1:0);
+    if(!ready)return; /* 39.17 B3: only after QueryChildRelations set NotifyReady */
+    trace_change(d,TR_CanaryNotify,"KmdCanaryNotify",3929);
+    trace_change(d,TR_DockNotifyAttempt,"DockNotifyAttempt",1);
+    trace_change(d,TR_DockNotifyReady,"DockNotifyReady",ready?1:0);
     TG_GPU_ADAPTER *a=d->Adapter;
     BOOLEAN connected=TgGpuDockConnected(a);
     BOOLEAN hidden=InterlockedCompareExchange(&d->PanelHidden,0,0)!=0;
@@ -506,9 +579,6 @@ static VOID notify(TG_GPU_DOCK *d)
         }
         if(!connected) {
             if(d->Notified&&NT_SUCCESS(notify_child(d,d->Target,FALSE)))d->Notified=FALSE;
-            if(!d->PanelHidden&&!d->PanelReported) {
-                if(NT_SUCCESS(notify_child(d,a->Panel.Boot.TargetId,TRUE)))d->PanelReported=TRUE;
-            }
             return;
         }
     }
@@ -545,103 +615,355 @@ static VOID notify(TG_GPU_DOCK *d)
             unlock(&d->Gate);
         }
     }
-    /* One worker serializes these indications; a failed indication is retried
-     * on the next poll instead of being forgotten. */
-    if(d->PanelHidden) {
-        if(d->PanelReported&&NT_SUCCESS(notify_child(d,a->Panel.Boot.TargetId,FALSE)))
-            d->PanelReported=FALSE;
-    } else if(!d->PanelReported&&NT_SUCCESS(notify_child(d,a->Panel.Boot.TargetId,TRUE))) {
-        d->PanelReported=TRUE;
-    }
+    /* 39.17 B3/B15: t0 is AlwaysConnected; do not send connection indications
+     * for it (only target1/t1 is Interruptible). */
 }
 static VOID poll_port(TG_GPU_DOCK *d)
 {
+    trace_change(d,TR_CanaryPoll,"KmdCanaryPoll",3929);
+    /* 39.25: deferred external Present-Blt flip. Present enqueues the GPU copy
+     * and arms PresentFlipPending; the next PASSIVE poll (>=100 ms later) issues
+     * TgGpuDockFlip to the dst scan address, so the copy has time to complete. */
+    if(d->PresentFlipPending) {
+        /* 39.26: if Present could not resolve a dst scan address, retry here;
+         * fall back to Displayed then MpoAddrLast so the flip still lands. */
+        if(!d->PresentFlipAddr) {
+            if(d->Displayed.Address) {
+                d->PresentFlipAddr=(LONG)(ULONG)d->Displayed.Address;
+                d->PresentFlipPitch=(LONG)(d->Displayed.Pitch?d->Displayed.Pitch:5120);
+                d->PresentDstScanAddr=d->PresentFlipAddr;
+                d->PresentDstScanPitch=d->PresentFlipPitch;
+                d->PresentDstResolveFallback=1;
+            } else if(d->MpoAddrLast) {
+                d->PresentFlipAddr=d->MpoAddrLast;
+                d->PresentFlipPitch=(LONG)(d->PresentFlipPitch?d->PresentFlipPitch:5120);
+                d->PresentDstScanAddr=d->PresentFlipAddr;
+                d->PresentDstScanPitch=d->PresentFlipPitch;
+                d->PresentDstResolveFallback=2;
+            }
+        }
+        if(d->PresentFlipAddr&&(!d->PresentFlipDue||KeQueryInterruptTime()>=d->PresentFlipDue)) {
+            TG_DOCK_FLIP f={.Address=(UINT64)(ULONG)d->PresentFlipAddr,.Pitch=(UINT)d->PresentFlipPitch,.Visible=TRUE};
+            const NTSTATUS r=TgGpuDockFlip(d->Adapter,&f,FALSE);
+            d->PresentFlipTries++;
+            d->PresentFlipResult=r;
+            if(NT_SUCCESS(r)) {
+                d->PresentFlipPending=0;d->PresentCopyDone=1;d->PresentFlipDeferred=0;
+            } else if(d->PresentFlipTries>=10) {
+                d->PresentFlipPending=0;d->PresentCopyDone=0;d->PresentFlipDeferred=0;
+            } else {
+                d->PresentFlipDue=KeQueryInterruptTime()+1000000;
+            }
+            TgGpuRecordValueForce("PresentCopyDone",(long)d->PresentCopyDone);
+            TgGpuRecordValueForce("PresentFlipDeferred",(long)d->PresentFlipDeferred);
+            TgGpuRecordValueForce("PresentFlipResult",(long)d->PresentFlipResult);
+        } else if(d->PresentFlipDue&&KeQueryInterruptTime()>=d->PresentFlipDue) {
+            d->PresentFlipTries++;
+            if(d->PresentFlipTries>=10) {d->PresentFlipPending=0;d->PresentCopyDone=0;d->PresentFlipDeferred=0;}
+            else d->PresentFlipDue=KeQueryInterruptTime()+1000000;
+            TgGpuRecordValueForce("PresentCopyDone",(long)d->PresentCopyDone);
+            TgGpuRecordValueForce("PresentFlipDeferred",(long)d->PresentFlipDeferred);
+        }
+    }
+    /* 39.26: video state from the actual object (VideoReady was previously only
+     * written by flip_action, so a never-queued flip read 0). */
+    d->VideoReady=d->Video.ready?1:0;
+    d->VideoModeW=d->Video.mode?(LONG)d->Video.mode->width:0;
+    d->VideoModeH=d->Video.mode?(LONG)d->Video.mode->height:0;
+    d->VideoPitch=d->Video.mode?(LONG)(d->Video.mode->width*4):0;
+    /* 39.22: flush IRQL-safe memory state from the PASSIVE dock poll thread.
+     * flip_action/latched/vblank/publish run at DIRQL/DISPATCH and cannot
+     * write the registry; these fields carry their last values. */
+    TgGpuRecordValueForce("DockFlipCalls",(long)d->DockFlipCalls);
+    TgGpuRecordValueForce("FlipToDockCalls",(long)d->FlipToDockCalls);
+    TgGpuRecordValueForce("DockFlipIrql",(long)d->FlipTrIrql);
+    TgGpuRecordValueForce("DockFlipWait",(long)d->FlipTrWait);
+    TgGpuRecordValueForce("DockFlipPhase",(long)d->FlipTrPhase);
+    TgGpuRecordValueForce("DockFlipSyncStatus",(long)d->FlipTrSync);
+    TgGpuRecordValueForce("DockFlipVisibleOut",(long)d->FlipTrVisOut);
+    TgGpuRecordValueForce("DockFlipLastResult",(long)d->FlipTrLast);
+    TgGpuRecordValueForce("FlipOrigin",(long)d->FlipOrigin);
+    TgGpuRecordValueForce("DockFlipReapplyCalls",(long)d->DockFlipReapplyCalls);
+    TgGpuRecordValueForce("DockPublished",d->Published?1:0);
+    TgGpuRecordValueForce("DockDisplayedAddr",(long)d->Displayed.Address);
+    TgGpuRecordValueForce("DockDisplayedPitch",(long)d->Displayed.Pitch);
+    TgGpuRecordValueForce("DockDisplayedVisible",d->Displayed.Visible?1:0);
+    TgGpuRecordValueForce("DockPendingAddr",(long)d->Pending.Address);
+    TgGpuRecordValueForce("DockPendingPitch",(long)d->Pending.Pitch);
+    TgGpuRecordValueForce("DockPendingVisible",d->Pending.Visible?1:0);
+    TgGpuRecordValueForce("DockVideoLatchedAddr",(long)d->LastLatchedAddr);
+    TgGpuRecordValueForce("DockVideoLatchedVisible",(long)d->LastLatchedVisible);
+    TgGpuRecordValueForce("DockVideoQueueCalls",(long)d->DockVideoQueueCalls);
+    TgGpuRecordValueForce("DockVideoQueueLastResult",(long)d->VideoQueueLast);
+    TgGpuRecordValueForce("DockVblankAckCount",(long)d->DockVblankAckCount);
+    TgGpuRecordValueForce("PrimCalls",(long)d->PrimCalls);
+    TgGpuRecordValueForce("PrimResultLast",(long)d->PrimResultLast);
+    TgGpuRecordValueForce("PrimAddrLast",(long)d->PrimAddrLast);
+    TgGpuRecordValueForce("MpoCalls",(long)d->MpoCalls);
+    TgGpuRecordValueForce("MpoResultLast",(long)d->MpoResultLast);
+    TgGpuRecordValueForce("MpoPlaneLast",(long)d->MpoPlaneLast);
+    TgGpuRecordValueForce("MpoEnabledLast",(long)d->MpoEnabledLast);
+    TgGpuRecordValueForce("MpoNativeRejectLast",(long)d->MpoNativeRejectLast);
+    TgGpuRecordValueForce("MpoFallbackLast",(long)d->MpoFallbackLast);
+    TgGpuRecordValueForce("MpoAddrLast",(long)d->MpoAddrLast);
+    TgGpuRecordValueForce("PresentCalls",(long)d->PresentCalls);
+    TgGpuRecordValueForce("PresentResultLast",(long)d->PresentResultLast);
+    TgGpuRecordValueForce("PresentBlt",(long)d->PresentBltLast);
+    TgGpuRecordValueForce("PresentWindow",(long)d->PresentWindowLast);
+    TgGpuRecordValueForce("PresentFlipMode",(long)d->PresentFlipMode);
+    TgGpuRecordValueForce("PresentFlipHandled",(long)d->PresentFlipHandled);
+    TgGpuRecordValueForce("PresentFlipAddr",(long)d->PresentFlipAddr);
+    TgGpuRecordValueForce("PresentFlipResult",(long)d->PresentFlipResult);
+    TgGpuRecordValueForce("PresentFlipAfterCopy",(long)d->PresentFlipAfterCopy);
+    TgGpuRecordValueForce("PresentDstAddr",(long)d->PresentDstAddr);
+    TgGpuRecordValueForce("PresentSrcAddr",(long)d->PresentSrcAddr);
+    TgGpuRecordValueForce("PresentDstPitch",(long)d->PresentDstPitch);
+    TgGpuRecordValueForce("MpoExternalCalls",(long)d->MpoExternalCalls);
+    TgGpuRecordValueForce("MpoPlane1Calls",(long)d->MpoPlane1Calls);
+    TgGpuRecordValueForce("MpoEnabled1Calls",(long)d->MpoEnabled1Calls);
+    TgGpuRecordValueForce("FlipEnterCalls",(long)d->FlipEnterCalls);
+    TgGpuRecordValueForce("PresentDstScanAddr",(long)d->PresentDstScanAddr);
+    TgGpuRecordValueForce("PresentDstAllocSeg",(long)d->PresentDstAllocSeg);
+    TgGpuRecordValueForce("PresentDstAllocOff",(long)d->PresentDstAllocOff);
+    TgGpuRecordValueForce("PresentDstAllocBytes",(long)d->PresentDstAllocBytes);
+    TgGpuRecordValueForce("PresentDstAllocWidth",(long)d->PresentDstAllocWidth);
+    TgGpuRecordValueForce("PresentDstAllocHeight",(long)d->PresentDstAllocHeight);
+    TgGpuRecordValueForce("PresentDstAllocPitch",(long)d->PresentDstAllocPitch);
+    TgGpuRecordValueForce("PresentDstAllocFormat",(long)d->PresentDstAllocFormat);
+    TgGpuRecordValueForce("PresentDstGetStatus",(long)d->PresentDstGetStatus);
+    TgGpuRecordValueForce("PresentDstResolveStatus",(long)d->PresentDstResolveStatus);
+    TgGpuRecordValueForce("PresentShadowToPrimary",(long)d->PresentShadowToPrimary);
+    TgGpuRecordValueForce("PresentCopySrc",(long)d->PresentCopySrc);
+    TgGpuRecordValueForce("PresentCopyDst",(long)d->PresentCopyDst);
+    TgGpuRecordValueForce("PresentCopyStatus",(long)d->PresentCopyStatus);
+    TgGpuRecordValueForce("DstFormat",(long)d->DstFormat);
+    TgGpuRecordValueForce("DisplayedFormat",(long)d->DisplayedFormat);
+    TgGpuRecordValueForce("MpoFormat",(long)d->MpoFormatLast);
+    TgGpuRecordValueForce("MpoPitch",(long)d->MpoPitchLast);
+    TgGpuRecordValueForce("PFModeRead",(long)d->PFModeRead);
+    TgGpuRecordValueForce("PFAction",(long)d->PFAction);
+    TgGpuRecordValueForce("PresentCopyPitch",(long)d->PresentCopyPitch);
+    TgGpuRecordValueForce("PresentCopyFormat",(long)d->PresentCopyFormat);
+    TgGpuRecordValueForce("PresentSource",(long)d->PresentSource);
+    TgGpuRecordValueForce("PresentGdi",(long)d->PresentGdi);
+    TgGpuRecordValueForce("PresentPid",(long)d->PresentPid);
+    TgGpuRecordValueForce("PresentSource0Calls",(long)d->PresentSource0Calls);
+    TgGpuRecordValueForce("PresentSource1Calls",(long)d->PresentSource1Calls);
+    TgGpuRecordValueForce("PresentExternalCalls",(long)d->PresentExternalCalls);
+    TgGpuRecordValueForce("DockLinkStage",(long)d->DockLinkStage);
+    TgGpuRecordValueForce("DockFailDesiredMode",(long)d->DockFailDesiredMode);
+    TgGpuRecordValueForce("DockFailActiveMode",(long)d->DockFailActiveMode);
+    TgGpuRecordValueForce("DockFailPublished",(long)d->DockFailPublished);
+    TgGpuRecordValueForce("DockFailSelected",(long)d->DockFailSelected);
+    TgGpuRecordValueForce("DockFailTrained",(long)d->DockFailTrained);
+    TgGpuRecordValueForce("DockFailHpd",(long)d->DockFailHpd);
+    TgGpuRecordValueForce("DockFailEdid",(long)d->DockFailEdid);
+    TgGpuRecordValueForce("DockKeepFrame",(long)d->DockKeepFrame);
+    TgGpuRecordValueForce("DockKeepFrameResult",(long)d->DockKeepFrameResult);
+    TgGpuRecordValueForce("DockLinkPollFailures",(long)d->DockLinkPollFailures);
+    TgGpuRecordValueForce("PresentDstScanPitch",(long)d->PresentDstScanPitch);
+    TgGpuRecordValueForce("PresentDstResolveFallback",(long)d->PresentDstResolveFallback);
+    TgGpuRecordValueForce("PresentCopyDone",(long)d->PresentCopyDone);
+    TgGpuRecordValueForce("PresentFlipDeferred",(long)d->PresentFlipDeferred);
+    TgGpuRecordValueForce("VideoReady",(long)d->VideoReady);
+    TgGpuRecordValueForce("VideoModeW",(long)d->VideoModeW);
+    TgGpuRecordValueForce("VideoModeH",(long)d->VideoModeH);
+    TgGpuRecordValueForce("VideoPitch",(long)d->VideoPitch);
+    TgGpuRecordValueForce("VideoAddrLow",(long)d->VideoAddrLow);
+    trace_change(d,TR_DockDpCbCount,"DockDpCbCount",(long)d->DpCbCount);
+    trace_change(d,TR_DockDpCbLastUp,"DockDpCbLastUp",(long)d->DpCbLastUp);
+    { ULONGLONG t=KeQueryInterruptTime(),cb=d->DpCbTime;
+      trace_change(d,TR_DockDpCbAgeMs,"DockDpCbAgeMs",cb&&t>cb?(long)((t-cb)/10000ULL):0); }
     if(d->Request) {
         d->LastStatus=complete_request(d,0);
-        if(d->Request)return;
+        if(d->Request) {
+            ULONGLONG t=KeQueryInterruptTime();
+            if(d->ReqStartTime&&t>d->ReqStartTime&&t-d->ReqStartTime>=20000000ULL) {
+                trace_change(d,TR_DockReqPendingOp,"DockReqPendingOp",(long)d->RequestInput.reg);
+                trace_change(d,TR_DockReqPendingAddr,"DockReqPendingAddr",(long)d->RequestInput.address);
+                d->ReqWaitMs=(ULONG)((t-d->ReqStartTime)/10000ULL);
+                trace_change(d,TR_DockReqPendingMs,"DockReqPendingMs",(long)d->ReqWaitMs);
+            }
+            trace_change(d,TR_DockPollStage,"DockPollStage",1);
+            return;
+        }
+        d->ReqStartTime=0;
         /* A timed-out operation never resumes ordinary setup. */
         cache_disconnected(d);d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
     }
     if(d->FailedEpoch&&owned(d)) {
-        d->LastStatus=retire(d);if(owned(d))return;
+        d->LastStatus=retire(d);
+        if(owned(d)) {
+            d->RetireFails++;
+            trace_change(d,TR_DockRetireStatus,"DockRetireStatus",(long)d->LastStatus);
+            trace_change(d,TR_DockRetireFails,"DockRetireFails",(long)d->RetireFails);
+            trace_change(d,TR_DockPollStage,"DockPollStage",2);
+            return;
+        }
+        d->RetireFails=0;
     }
-    d->LastStatus=files(d);TgGpuRecordValue("DockFiles",(long)d->LastStatus);if(d->LastStatus!=STATUS_SUCCESS)return;
+    d->LastStatus=files(d);trace_change(d,TR_DockFiles,"DockFiles",(long)d->LastStatus);
+    if(d->LastStatus!=STATUS_SUCCESS){trace_change(d,TR_DockPollStage,"DockPollStage",3);return;}
     TG_DOCK_STATUS in={.Version=1};
     d->LastStatus=request(d,d->Battery,TG_DOCK_STATUS_IOCTL,&in,sizeof(in));
-    TgGpuRecordValue("DockBatteryStatus",(long)d->LastStatus);
-    if(d->Request)return;
+    trace_change(d,TR_DockBatteryStatus,"DockBatteryStatus",(long)d->LastStatus);
+    if(d->Request){trace_change(d,TR_DockPollStage,"DockPollStage",4);return;}
     const TG_DOCK_STATUS *b=&d->BatteryReply;
     BOOLEAN valid=d->LastStatus==STATUS_SUCCESS&&b->Version==1&&b->Board==d->Adapter->Resources.DockBoard&&
         !b->Reserved&&(b->Flags&3)==3&&b->SampleAgeMs<=2000&&
         (b->Lanes==1||b->Lanes==2||(b->Lanes==4&&b->Board==TG_DP_AULA));
-    TgGpuRecordValue("DockDpUp",d->DpUp?1:0);
-    TgGpuRecordValue("DockDpFlags",(long)b->Flags);
-    TgGpuRecordValue("DockDpEpoch",(long)b->Epoch);
-    TgGpuRecordValue("DockKmdEpoch",(long)d->Epoch);
-    TgGpuRecordValue("DockBatteryValid",valid?1:0);
-    TgGpuRecordValue("DockBatteryLanes",(long)b->Lanes);
-    TgGpuRecordValue("DockProvider",(d->Provider!=NULL)?1:0);
-    TgGpuRecordValue("DockCallbackMode",d->CallbackMode?1:0);
+    trace_change(d,TR_DockDpUp,"DockDpUp",d->DpUp?1:0);
+    trace_change(d,TR_DockDpFlags,"DockDpFlags",(long)b->Flags);
+    trace_change(d,TR_DockDpEpoch,"DockDpEpoch",(long)b->Epoch);
+    trace_change(d,TR_DockKmdEpoch,"DockKmdEpoch",(long)d->Epoch);
+    trace_change(d,TR_DockBatteryValid,"DockBatteryValid",valid?1:0);
+    trace_change(d,TR_DockBatteryLanes,"DockBatteryLanes",(long)b->Lanes);
+    trace_change(d,TR_DockProvider,"DockProvider",(d->Provider!=NULL)?1:0);
+    trace_change(d,TR_DockCallbackMode,"DockCallbackMode",d->CallbackMode?1:0);
     if(!valid||b->Epoch!=d->Epoch||b->Lanes!=d->Lanes) {
-        cache_disconnected(d);d->LastStatus=retire(d);if(owned(d))return;
+        cache_disconnected(d);d->LastStatus=retire(d);
+        if(owned(d)){trace_change(d,TR_DockPollStage,"DockPollStage",2);return;}
         if(!valid) {
             d->FailedEpoch=FALSE;
             if(!d->Aux.ready) {
                 if(d->Battery){ObfDereferenceObject(d->Battery);d->Battery=NULL;}
+                trace_change(d,TR_DockPollStage,"DockPollStage",5);
                 return;
             }
             /* F13.1: keep probing HPD through the already-open AUX even when
-             * the callback has not reported DpUp; a real HPD edge re-enables
-             * Flags=3 on the next poll without re-running open_port. */
-            TgGpuRecordValue("DockStatusInvalidHpdPoll",1);
+             * the callback has not reported DpUp. */
+            trace_change(d,TR_DockInvalidHpdPoll,"DockStatusInvalidHpdPoll",1);
         } else {
             d->Epoch=b->Epoch;d->Lanes=b->Lanes;d->FailedEpoch=FALSE;
         }
     }
-    if(d->FailedEpoch&&d->BlockedEpoch==d->Epoch)return;
+    if(d->FailedEpoch&&d->BlockedEpoch==d->Epoch){trace_change(d,TR_DockPollStage,"DockPollStage",6);return;}
+
+    /* 39.14: dock presence does not depend on monitor HPD. Provider+claim or
+     * DpAltUp (switchbattery Flags=3) or valid battery status is enough. */
+    TgGpuRecordValue("DockOnline",TgGpuDockOnline(d->Adapter)?1:0);
     if(!d->Aux.ready) {
-        d->LastStatus=open_port(d);TgGpuRecordValue("DockOpenStatus",(long)d->LastStatus);if(d->LastStatus!=STATUS_SUCCESS)goto failed;
-    }
-    bool hpd=false;
-    if(tg_dpaux_hpd(&d->Aux,&hpd)!=TG_AUX_OK){d->LastStatus=STATUS_IO_DEVICE_ERROR;goto failed;}
-    TgGpuRecordValue("DockHpd",hpd?1:0);
-    TgGpuRecordValue("DockAuxReady",d->Aux.ready?1:0);
-    d->DockHpd=hpd?1:0;d->HpdProbed=TRUE;
-    if(!hpd) {
-        d->LinkFailures=0;d->LinkRetryAfter=0;
-        /* Keep the next poll probing through AUX; retire() closes AUX on a
-         * real unplug, in which case HpdProbed=0 lets one open_port probe run. */
-        d->HpdProbed=FALSE;
-        if(TgGpuDockConnected(d->Adapter)) {
-            cache_disconnected(d);d->LastStatus=retire(d);
+        d->LastStatus=open_port(d);TgGpuRecordValue("DockOpenStatus",(long)d->LastStatus);
+        if(d->LastStatus!=STATUS_SUCCESS) {
+            if(!TgGpuDockOnline(d->Adapter)) {
+                trace_change(d,TR_DockPollStage,"DockPollStage",7);
+                goto failed;
+            }
+            /* HPD/DP_ENABLE/AUX failure with an online dock: expose target1
+             * with fixed fallback modes, keep HpdProbed=0 so request()'s
+             * !HpdProbed gate retries open_port, and retry next poll. */
+            TgGpuRecordValue("DockModeFallback",1);
+            TgGpuRecordValue("DockEdidResult",(long)STATUS_IO_DEVICE_ERROR);
+            trace_change(d,TR_DockHpdProbed,"DockHpdProbed",d->HpdProbed?1:0);
+            trace_change(d,TR_DockConnected,"DockConnected",TgGpuDockConnected(d->Adapter)?1:0);
+            trace_change(d,TR_DockModes,"DockModes",(long)TgGpuDockModes(d->Adapter));
+            trace_change(d,TR_DockPollStage,"DockPollStage",9);
+            return;
         }
-        return;
     }
-    if(!TgGpuDockConnected(d->Adapter)) {
-        d->LastStatus=discover(d);if(d->LastStatus!=STATUS_SUCCESS)goto failed;
+    /* 39.10 K8: HPD_CONFIG was just written; do not trust a single low read.
+     * 39.14: a low HPD (monitor asleep/no input) or HPD read timeout is normal
+     * and must not fail/disconnect the dock path. */
+    bool hpd=false; BOOLEAN hpd_ok=TRUE;
+    for(ULONG i=0;i<3;i++) {
+        if(tg_dpaux_hpd(&d->Aux,&hpd)!=TG_AUX_OK) { hpd_ok=FALSE; break; }
+        if(hpd)break;
+        if(i<2)delay_us(d,10000);
     }
-    TgGpuRecordValue("DockConnected",TgGpuDockConnected(d->Adapter)?1:0);TgGpuRecordValue("DockModes",(long)TgGpuDockModes(d->Adapter));
-    TgGpuRecordValue("DockLinkTrained",d->Link.trained?1:0);
-    TgGpuRecordValue("DockSelected",d->Selected?1:0);
-    TgGpuRecordValue("DockNotified",d->Notified?1:0);
+    if(!hpd_ok) TgGpuRecordValue("DockHpdReadFail",1);
+    trace_change(d,TR_DockHpd,"DockHpd",hpd?1:0);
+    trace_change(d,TR_DockAuxReady,"DockAuxReady",d->Aux.ready?1:0);
+    d->DockHpd=hpd?1:0;d->HpdProbed=TRUE;
+    d->HpdProbeTime=KeQueryInterruptTime();
+    if(hpd) d->HpdReprobeInterval=50000000ULL;
+    else if(d->HpdReprobeInterval<50000000ULL) d->HpdReprobeInterval=50000000ULL;
+    else if(d->HpdReprobeInterval<300000000ULL) {
+        d->HpdReprobeInterval*=2;
+        if(d->HpdReprobeInterval>300000000ULL)d->HpdReprobeInterval=300000000ULL;
+    }
+    if(!hpd) {
+        /* HPD low is normal for a sleeping/no-input monitor. Keep AUX/rail
+         * and target1 exposed; do NOT cache_disconnected/retire/return. */
+        d->LinkFailures=0;d->LinkRetryAfter=0;
+    }
+    if(!d->Connected) {
+        if(d->Aux.ready) {
+            TgGpuRecordValue("DockEdidResult",(long)STATUS_IO_DEVICE_ERROR);
+            d->LastStatus=discover(d);
+            if(d->LastStatus!=STATUS_SUCCESS) {
+                TgGpuRecordValue("DockEdidResult",(long)d->LastStatus);
+                if(!TgGpuDockOnline(d->Adapter)) {
+                    trace_change(d,TR_DockPollStage,"DockPollStage",10);
+                    goto failed;
+                }
+                /* No EDID (monitor asleep/no HPD): fallback 720p/1080p; keep
+                 * target1 connected and retry EDID on later polls. */
+                TgGpuRecordValue("DockModeFallback",1);
+            } else {
+                TgGpuRecordValue("DockModeFallback",0);
+            }
+        } else if(TgGpuDockOnline(d->Adapter)) {
+            TgGpuRecordValue("DockEdidResult",(long)STATUS_IO_DEVICE_ERROR);
+            TgGpuRecordValue("DockModeFallback",1);
+        } else {
+            trace_change(d,TR_DockPollStage,"DockPollStage",10);
+            goto failed;
+        }
+    }
+    trace_change(d,TR_DockConnected,"DockConnected",TgGpuDockConnected(d->Adapter)?1:0);trace_change(d,TR_DockModes,"DockModes",(long)TgGpuDockModes(d->Adapter));
+    trace_change(d,TR_DockLinkTrained,"DockLinkTrained",d->Link.trained?1:0);
+    trace_change(d,TR_DockSelected,"DockSelected",d->Selected?1:0);
+    trace_change(d,TR_DockNotified,"DockNotified",d->Notified?1:0);
     if(d->Link.trained) {
-        enum tg_dp_link_result lr=tg_dp_link_step(&d->Link);TgGpuRecordValue("DockLinkStep",(long)lr);
+        enum tg_dp_link_result lr=tg_dp_link_step(&d->Link);trace_change(d,TR_DockLinkStep,"DockLinkStep",(long)lr);
         if(lr!=TG_DP_OK){d->LastStatus=STATUS_IO_DEVICE_ERROR;goto failed;}
     }
+    trace_change(d,TR_DockPollStage,"DockPollStage",9);
     return;
 failed:
-    TgGpuRecordValue("DockLastStatus",(long)d->LastStatus);
+    trace_change(d,TR_DockPollStage,"DockPollStage",10);
+    trace_change(d,TR_DockLastStatus,"DockLastStatus",(long)d->LastStatus);
+    d->DockLinkPollFailures++;
+    d->DockLinkStage=1;
+    d->DockFailDesiredMode=(long)d->DesiredMode;
+    d->DockFailActiveMode=(long)d->ActiveMode;
+    d->DockFailPublished=d->Published?1:0;
+    d->DockFailSelected=d->Selected?1:0;
+    d->DockFailTrained=d->Link.trained?1:0;
+    d->DockFailHpd=TgGpuDockConnected(d->Adapter)?1:0;
+    d->DockFailEdid=TgGpuDockModes(d->Adapter)>0?1:0;
+    TgGpuRecordValue("DockLinkStage",1);
+    TgGpuRecordValue("DockFailDesiredMode",d->DockFailDesiredMode);
+    TgGpuRecordValue("DockFailActiveMode",d->DockFailActiveMode);
+    TgGpuRecordValue("DockFailPublished",d->DockFailPublished);
+    TgGpuRecordValue("DockFailSelected",d->DockFailSelected);
+    TgGpuRecordValue("DockFailTrained",d->DockFailTrained);
+    TgGpuRecordValue("DockFailHpd",d->DockFailHpd);
+    TgGpuRecordValue("DockFailEdid",d->DockFailEdid);
+    /* 39.29: a single link-step/DPCD failure while we are published+selected
+     * (e.g. monitor asleep because DWM has not presented yet) must not
+     * immediately report disconnect/retire: that makes the OS fall back before
+     * DWM can present source1. Tolerate up to 3 consecutive failures. */
+    if(d->Published&&d->Selected&&d->LinkFailures<3) {
+        if(d->LinkFailures<8)d->LinkFailures++;
+        TgGpuRecordValue("DockLinkFailures",(long)d->LinkFailures);
+        TgGpuRecordValue("DockLinkPollFailures",(long)d->DockLinkPollFailures);
+        d->LastStatus=STATUS_IO_DEVICE_ERROR;
+        return;
+    }
     cache_disconnected(d);
     if(d->LinkFailures<8)d->LinkFailures++;
     d->FailedEpoch=TRUE;d->BlockedEpoch=d->Epoch;
     (VOID)retire(d);
 }
+
 static VOID NTAPI dock_thread(PVOID context)
 {
     TG_GPU_DOCK *d=context;
     /* A completed suspend/reset retired the old link. If Windows had seen it
      * connected, report the retired state before rediscovery/reconfiguration. */
     notify(d);
+    ULONG polls=0;
     for(;;) {
         NTSTATUS s=lock(&d->Gate);BOOLEAN done=FALSE;
         if(s==STATUS_SUCCESS) {
@@ -649,11 +971,30 @@ static VOID NTAPI dock_thread(PVOID context)
                 cache_disconnected(d);d->LastStatus=retire(d);
                 done=!owned(d);
                 if(done)close_files(d);
-            } else poll_port(d);
+            } else {
+                poll_port(d);
+                polls++;
+                if((polls%40)==0)
+                    trace_change(d,TR_DockPollCount,"DockPollCount",(long)polls);
+            }
             unlock(&d->Gate);
+        } else {
+            trace_change(d,TR_DockGateFails,"DockGateFails",
+                (long)InterlockedIncrement(&d->GateFails));
         }
         if(done)break;
         notify(d);
+        /* 39.11: safe second connected indication in the poll thread, after
+         * notify(), without d->Gate and outside discover(). Does not touch
+         * Notified and does not return NOT_READY from QueryChildStatus. */
+        if(TgGpuDockConnected(d->Adapter)&&!d->ConnectIndicated) {
+            NTSTATUS ns=notify_child(d,d->Target,TRUE);
+            TgGpuRecordValue("DockNotifyChildStatus",(long)ns);
+            if(NT_SUCCESS(ns)) {
+                d->ConnectIndicated=TRUE;
+                TgGpuRecordValue("ConnectIndicated",1);
+            }
+        }
         LARGE_INTEGER interval={.QuadPart=-2500000};
         (VOID)KeWaitForSingleObject(&d->Wake,Executive,KernelMode,FALSE,&interval);
     }
@@ -662,6 +1003,7 @@ static VOID NTAPI dock_thread(PVOID context)
 NTSTATUS TgGpuDockStart(TG_GPU_ADAPTER *a)
 {
     TG_GPU_DOCK *d=&a->Dock;
+    TgGpuRecordValue("KmdCanaryDockStart",3929);
     if(!d->Initialized||!a->Resources.DockAvailable||!a->Panel.Dc.owned||
        !a->Engine.Dxgk.DxgkCbIndicateChildStatus)return STATUS_NOT_SUPPORTED;
     NTSTATUS s=lock(&d->LifeGate);if(s!=STATUS_SUCCESS)return s;
@@ -669,7 +1011,11 @@ NTSTATUS TgGpuDockStart(TG_GPU_ADAPTER *a)
     if(owned(d)){s=STATUS_INVALID_DEVICE_STATE;goto done;}
     d->Target=a->Panel.Boot.TargetId==0?1:0;d->FailedEpoch=FALSE;
     d->DesiredMode=0;d->LinkFailures=0;d->LinkRetryAfter=0;
+    d->ConnectIndicated=FALSE;d->ChildIndicatedCount=0;d->QChildStatusCalls=0;d->ActiveSource=0;d->VisSource0=TRUE;d->VisSource1=TRUE;d->DockFlipCalls=0;d->PrimCalls=d->MpoCalls=d->FlipEnterCalls=d->FlipToDockCalls=0;d->DockFlipReapplyCalls=d->DockVideoQueueCalls=d->DockVblankAckCount=0;d->FlipOrigin=0;d->MpoCapsCalls=0;d->CheckMpoCalls=0;d->PresentCalls=0;d->FlipTrIrql=d->FlipTrWait=d->FlipTrPhase=d->FlipTrSync=d->FlipTrVisOut=d->FlipTrLast=0;d->VideoQueueLast=0;d->LastLatchedAddr=0;d->LastLatchedVisible=0;d->PrimResultLast=0;d->PrimAddrLast=0;d->MpoResultLast=0;d->MpoPlaneLast=0;d->MpoEnabledLast=0;d->MpoNativeRejectLast=0;d->MpoFallbackLast=0;d->MpoAddrLast=0;d->PresentResultLast=0;d->PresentBltLast=0;d->PresentWindowLast=0;d->PresentFlipMode=0;d->PresentFlipHandled=0;d->PresentFlipAddr=0;d->PresentFlipResult=0;d->PresentFlipAfterCopy=0;d->PresentDstAddr=0;d->PresentSrcAddr=0;d->PresentDstPitch=0;d->MpoExternalCalls=0;d->MpoPlane1Calls=0;d->MpoEnabled1Calls=0;d->PresentDstScanAddr=0;d->PresentDstScanPitch=0;d->PresentDstResolveFallback=0;d->PresentDstAllocSeg=0;d->PresentDstAllocOff=0;d->PresentDstAllocBytes=0;d->PresentDstAllocWidth=0;d->PresentDstAllocHeight=0;d->PresentDstAllocPitch=0;d->PresentDstAllocFormat=0;d->PresentDstGetStatus=0;d->PresentDstResolveStatus=0;d->PresentShadowToPrimary=0;d->PresentCopySrc=0;d->PresentCopyDst=0;d->PresentCopyStatus=0;d->DstFormat=0;d->DisplayedFormat=0;d->MpoFormatLast=0;d->MpoPitchLast=0;d->PFModeRead=0;d->PFAction=0;d->PresentCopyPitch=0;d->PresentCopyFormat=0;d->PresentSource=0;d->PresentGdi=0;d->PresentPid=0;d->PresentSource0Calls=0;d->PresentSource1Calls=0;d->PresentExternalCalls=0;d->DockLinkStage=0;d->DockFailDesiredMode=0;d->DockFailActiveMode=0;d->DockFailPublished=0;d->DockFailSelected=0;d->DockFailTrained=0;d->DockFailHpd=0;d->DockFailEdid=0;d->DockKeepFrame=0;d->DockKeepFrameResult=0;d->DockLinkPollFailures=0;d->PresentFlipDeferred=0;d->PresentCopyDone=0;d->PresentFlipPending=0;d->PresentFlipPitch=0;d->PresentFlipTries=0;d->PresentCopyDoneTrace=0;d->PresentFlipDeferredTrace=0;d->VideoReady=0;d->VideoModeW=0;d->VideoModeH=0;d->VideoPitch=0;d->VideoAddrLow=0;d->PresentFlipDue=0;d->EnumSawTarget1=d->EnumSawExternal=d->EnumPathsMax=d->EnumCount=0;d->IsSupExtCount=d->IsSupExtResult1=0;d->ValidateSeen=d->CommitSeen=d->SetTimingsSeen=d->SetTargetSeen=0;d->ValidateResultLast=0;
     d->DockHpd=0;d->HpdProbed=0;
+    d->HpdProbeTime=0;d->HpdReprobeInterval=50000000ULL;
+    d->DpCbCount=0;d->DpCbLastUp=0;d->DpCbTime=0;d->ReqStartTime=0;
+    d->RetireFails=0;d->GateFails=0;
     d->Reported=TRUE;InterlockedExchange(&d->Stopping,FALSE);
     d->ProviderRejected=FALSE;d->ProviderQueryFailures=0;d->RailClaimed=FALSE;
     { KIRQL irql;KeAcquireSpinLock(&d->DpLock,&irql);
@@ -696,14 +1042,119 @@ NTSTATUS TgGpuDockStop(TG_GPU_ADAPTER *a)
 }
 BOOLEAN TgGpuDockTarget(const TG_GPU_ADAPTER *a,ULONG uid)
 {return a->Dock.Reported&&uid==a->Dock.Target;}
+/* 39.14: dock presence without monitor HPD/EDID. */
+/* 39.17 B1: only external evidence. d->DpUp/d->DpTime come from switchbattery's
+ * DpAlt callback (not the KMD-synthesized callback-mode Flags=3 reply), and
+ * d->DockHpd is the real AUX HPD; d->Connected means EDID was read. The old
+ * Provider&&RailClaimed (self-claimed rail) and BatteryReply Flags=3
+ * (KMD-synthesized) proofs are deliberately NOT used. */
+static BOOLEAN dp_up_fresh(TG_GPU_DOCK *d)
+{
+    KIRQL irql;BOOLEAN up;ULONGLONG now=KeQueryInterruptTime();
+    KeAcquireSpinLock(&d->DpLock,&irql);
+    up=d->DpUp&&d->DpTime&&now>=d->DpTime&&now-d->DpTime<=70000000ULL;
+    KeReleaseSpinLock(&d->DpLock,irql);
+    return up;
+}
+BOOLEAN TgGpuDockOnline(TG_GPU_ADAPTER *a)
+{
+    TG_GPU_DOCK *d=&a->Dock;
+    if(!d->Initialized||!a->Resources.DockAvailable||!d->Reported||
+       !a->Panel.ChildReported||!d->Target)return FALSE;
+    if(dp_up_fresh(d))return TRUE;      /* switchbattery DP Alt configured, <=7 s */
+    if(d->DockHpd)return TRUE;          /* real AUX HPD latched high */
+    KIRQL irql;KeAcquireSpinLock(&d->CacheLock,&irql);
+    BOOLEAN c=d->Connected;             /* EDID read */
+    KeReleaseSpinLock(&d->CacheLock,irql);
+    return c;
+}
+/* 39.22: short (<=300 ms) wait for online only, used by StartDevice before
+ * QueryChildRelations. No dock: immediate. Different from the removed 3 s
+ * 39.15 wait: no Connected requirement and no child-count change. */
+ULONG TgGpuDockWaitOnline(TG_GPU_ADAPTER *a, ULONG timeout_ms)
+{
+    TG_GPU_DOCK *d=&a->Dock;
+    ULONG result=3;
+    ULONGLONG t0;
+    if(!a->Resources.DockAvailable||!d->Reported) {
+        TgGpuRecordValue("DockWaitMs",0);
+        TgGpuRecordValue("DockWaitResult",2);
+        TgGpuRecordValue("DockWaitOnline",TgGpuDockOnline(a)?1:0);
+        return 2;
+    }
+    if(!d->Thread) {
+        TgGpuRecordValue("DockWaitMs",0);
+        TgGpuRecordValue("DockWaitResult",3);
+        TgGpuRecordValue("DockWaitOnline",TgGpuDockOnline(a)?1:0);
+        return 3;
+    }
+    t0=KeQueryInterruptTime();
+    for(;;) {
+        if(TgGpuDockOnline(a)){result=0;break;}
+        ULONGLONG now=KeQueryInterruptTime();
+        ULONG elapsed=(ULONG)((now-t0)/10000ULL);
+        if(elapsed>=timeout_ms){result=1;break;}
+        if(InterlockedCompareExchange(&d->Stopping,0,0)){result=3;break;}
+        LARGE_INTEGER interval={.QuadPart=-500000};
+        (VOID)KeDelayExecutionThread(KernelMode,FALSE,&interval);
+    }
+    TgGpuRecordValue("DockWaitMs",(long)((KeQueryInterruptTime()-t0)/10000ULL));
+    TgGpuRecordValue("DockWaitResult",(long)result);
+    TgGpuRecordValue("DockWaitOnline",TgGpuDockOnline(a)?1:0);
+    return result;
+}
+
 ULONG TgGpuDockModes(TG_GPU_ADAPTER *a)
 {
     TG_GPU_DOCK *d=&a->Dock;if(!d->Initialized)return 0;
     KIRQL irql;KeAcquireSpinLock(&d->CacheLock,&irql);ULONG mask=d->Connected?d->ModeMask:0;
-    KeReleaseSpinLock(&d->CacheLock,irql);return mask;
+    KeReleaseSpinLock(&d->CacheLock,irql);
+    /* 39.14: no EDID/HPD (monitor asleep) but dock online -> fixed 720p/1080p. */
+    if(!mask&&TgGpuDockOnline(a))mask=3;
+    return mask;
 }
 BOOLEAN TgGpuDockConnected(TG_GPU_ADAPTER *a)
 {return TgGpuDockModes(a)!=0;}
+
+/* 39.15: bounded, PASSIVE wait for the dock thread to reach online/connected.
+ * Called from StartDevice after TgGpuDockStart and before returning children,
+ * so the OS's first QueryChildRelations sees target1 as present/connected.
+ * Result: 0=connected/online, 1=timeout, 2=no dock, 3=other (thread stopped). */
+ULONG TgGpuDockWaitReady(TG_GPU_ADAPTER *a, ULONG timeout_ms)
+{
+    TG_GPU_DOCK *d=&a->Dock;
+    ULONG result=3;
+    ULONGLONG t0;
+    if(!a->Resources.DockAvailable||!d->Reported) {
+        TgGpuRecordValue("StartDockWaitMs",0);
+        TgGpuRecordValue("StartDockWaitResult",2);
+        TgGpuRecordValue("StartDockWaitOnline",TgGpuDockOnline(a)?1:0);
+        TgGpuRecordValue("StartDockWaitConnected",TgGpuDockConnected(a)?1:0);
+        return 2;
+    }
+    if(!d->Thread) {
+        TgGpuRecordValue("StartDockWaitMs",0);
+        TgGpuRecordValue("StartDockWaitResult",3);
+        TgGpuRecordValue("StartDockWaitOnline",TgGpuDockOnline(a)?1:0);
+        TgGpuRecordValue("StartDockWaitConnected",TgGpuDockConnected(a)?1:0);
+        return 3;
+    }
+    t0=KeQueryInterruptTime();
+    for(;;) {
+        if(TgGpuDockConnected(a)||TgGpuDockOnline(a)) { result=0; break; }
+        ULONGLONG now=KeQueryInterruptTime();
+        ULONG elapsed=(ULONG)((now-t0)/10000ULL);
+        if(elapsed>=timeout_ms) { result=1; break; }
+        if(InterlockedCompareExchange(&d->Stopping,0,0)) { result=3; break; }
+        LARGE_INTEGER interval={.QuadPart=-500000}; /* 50 ms; PASSIVE */
+        (VOID)KeDelayExecutionThread(KernelMode,FALSE,&interval);
+    }
+    TgGpuRecordValue("StartDockWaitMs",(long)((KeQueryInterruptTime()-t0)/10000ULL));
+    TgGpuRecordValue("StartDockWaitResult",(long)result);
+    TgGpuRecordValue("StartDockWaitOnline",TgGpuDockOnline(a)?1:0);
+    TgGpuRecordValue("StartDockWaitConnected",TgGpuDockConnected(a)?1:0);
+    return result;
+}
 NTSTATUS TgGpuDockDescriptor(TG_GPU_ADAPTER *a,PDXGK_DEVICE_DESCRIPTOR descriptor)
 {
     TG_GPU_DOCK *d=&a->Dock;KIRQL irql;
@@ -724,6 +1175,7 @@ static BOOLEAN publish(PVOID context)
     d->Pending=(TG_DOCK_FLIP){0};d->Displayed=(TG_DOCK_FLIP){0};
     /* Retain ISR access even if a partial enable cannot yet be undone. */
     InterlockedExchange(&d->Published,TRUE);
+    TgGpuRecordValue("DockPublished",1);
     x->Status=STATUS_IO_DEVICE_ERROR;
     if(!tg_dp_video_vblank(&d->Video,!d->Stopping&&
         (d->Adapter->Panel.NotifyVBlank||d->Adapter->Panel.NotifyMpoVBlank)))return TRUE;
@@ -737,13 +1189,17 @@ static BOOLEAN select_panel(PVOID context)
     tg_t214_dc_set_vblank(&panel->Dc,!panel->Stopping&&(panel->NotifyVBlank||panel->NotifyMpoVBlank));
     return TRUE;
 }
-NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN active)
+NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN active,ULONG source)
 {
     TgGpuRecordValue("DockSetTargetActive",active?1:0);TgGpuRecordValue("DockSetTargetMode",(long)mode);
     TgGpuRecordValue("DockSetTargetTarget",(long)target);
+    TgGpuRecordValue("DockSetTargetSource",(long)source);
+    InterlockedExchange(&a->Dock.SetTargetSeen,1);TgGpuRecordValue("SetTargetSeen",1);
     TG_GPU_DOCK *d=&a->Dock;
+    trace_change(d,TR_CanarySetTarget,"KmdCanarySetTarget",3929);
     BOOLEAN external=TgGpuDockTarget(a,target);
     TgGpuRecordValue("DockSetTargetExternal",external?1:0);
+    TgGpuRecordValue("B15Target0",(!external&&active&&target==a->Panel.Boot.TargetId)?1:0);
     if(external&&active&&mode==0) {
         ULONG m=TgGpuDockModes(a);
         if(m) { mode=(m&2)?2:((m&1)?1:0); TgGpuRecordValue("DockSetTargetMappedMode",(long)mode); }
@@ -754,18 +1210,56 @@ NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN ac
         TgGpuRecordValue("DockSetTargetResult",(long)STATUS_DEVICE_NOT_READY);
         return STATUS_DEVICE_NOT_READY;
     }
-    if(!external&&active&&InterlockedCompareExchange(&d->PanelHidden,0,0))
-        return STATUS_DEVICE_NOT_READY;
+    /* 39.17 B15: activating internal target0 must always be allowed even if
+     * PanelHidden was set while external was active. */
     if(!d->Reported)return external?STATUS_DEVICE_NOT_READY:TgGpuPanelSetTargetActive(a,active);
     NTSTATUS s=lock(&d->Gate);if(s!=STATUS_SUCCESS)return s;
+    if(external&&active&&!d->Aux.ready) {
+        NTSTATUS os=open_port(d);TgGpuRecordValue("DockSetTargetOpenStatus",(long)os);
+        if(os!=STATUS_SUCCESS){s=STATUS_DEVICE_NOT_READY;goto done;}
+    }
     if(!active&&external!=(d->Selected!=FALSE)) {
         s=external?STATUS_SUCCESS:TgGpuPanelSetTargetActive(a,FALSE);goto done;
     }
-    if(!external||!active) {
+    if(!external&&active) {
+        /* 39.17 B15: OS/driver wants the internal panel back (PC screen only /
+         * Clone revert). Always allow: stop external video, unselect dock,
+         * select panel, activate t0, clear PanelHidden/PanelRestorePending. */
         d->Retiring=TRUE;s=stop_video(d);d->Retiring=FALSE;
         if(s==STATUS_SUCCESS) {
-            if(external)InterlockedExchange(&d->Selected,TRUE);
-            else s=TgGpuPanelSynchronize(a,select_panel,d);
+            InterlockedExchange(&d->Selected,FALSE);
+            s=TgGpuPanelSynchronize(a,select_panel,d);
+            if(s==STATUS_SUCCESS)s=TgGpuPanelSetTargetActive(a,TRUE);
+            if(s==STATUS_SUCCESS) {
+                InterlockedExchange(&d->PanelHidden,FALSE);
+                d->PanelRestorePending=FALSE;
+                InterlockedExchange(&d->ActiveSource,0);
+                d->VisSource0=TRUE;
+                a->Panel.SourceVisible=TRUE;
+                TgGpuRecordValue("VisReset",1);
+                TgGpuRecordValue("B15Target0",1);
+            }
+        }
+        goto done;
+    }
+    if(!external||!active) {
+        /* Deactivating external (Selected must be cleared) or deactivating
+         * internal. */
+        d->Retiring=TRUE;s=stop_video(d);d->Retiring=FALSE;
+        if(s==STATUS_SUCCESS) {
+            if(external) {
+                InterlockedExchange(&d->Selected,FALSE);
+                InterlockedExchange(&d->ActiveSource,0);
+                d->VisSource0=TRUE;
+                a->Panel.SourceVisible=TRUE;
+                TgGpuRecordValue("VisReset",1);
+            } else {
+                s=TgGpuPanelSynchronize(a,select_panel,d);
+                InterlockedExchange(&d->ActiveSource,0);
+                d->VisSource0=TRUE;
+                a->Panel.SourceVisible=TRUE;
+                TgGpuRecordValue("VisReset",1);
+            }
             if(s==STATUS_SUCCESS)s=TgGpuPanelSetTargetActive(a,!external&&active);
         }
         goto done;
@@ -797,13 +1291,48 @@ NTSTATUS TgGpuDockSetTarget(TG_GPU_ADAPTER *a,ULONG target,ULONG mode,BOOLEAN ac
     s=TgGpuPanelSynchronize(a,publish,&publication);
     if(s==STATUS_SUCCESS)s=publication.Status;
     if(s!=STATUS_SUCCESS)goto failed;
-    d->DesiredMode=mode;d->LinkFailures=0;d->LinkRetryAfter=0;
+    d->DesiredMode=mode;d->LinkFailures=0;d->LinkRetryAfter=0;d->DockLinkStage=0;
+    InterlockedExchange(&d->ActiveSource,(LONG)source);
+    /* 39.19: switching to external s1 resets the new active source visibility
+     * to TRUE so a stale source1=FALSE recorded before activation cannot black
+     * the external output. OS source1=FALSE after this still turns it off. */
+    if(source==1)d->VisSource1=TRUE;else d->VisSource0=TRUE;
+    a->Panel.SourceVisible=TRUE;
+    TgGpuRecordValue("VisReset",1);
+    /* 39.29: send one valid frame immediately after activation so the monitor
+     * does not go to sleep before DWM presents source1; DWM no-Present then
+     * keeps the link in a no-video / sleep state. */
+    if(d->MpoAddrLast&&source==1) {
+        const struct tg_dp_mode *km=tg_dp_mode(mode);
+        TG_DOCK_FLIP kf={.Address=(UINT64)(ULONG)d->MpoAddrLast,
+            .Pitch=km?(UINT)(km->width*4):5120,.Visible=TRUE};
+        d->DockKeepFrame=1;
+        d->DockKeepFrameResult=(LONG)TgGpuDockFlip(a,&kf,FALSE);
+        TgGpuRecordValue("DockKeepFrame",1);
+        TgGpuRecordValue("DockKeepFrameResult",d->DockKeepFrameResult);
+    }
     goto done;
 failed:
     /* F9.2: a link/activation failure is a mode-set failure, not an unplug.
      * Keep the child connected so the OS reverts its topology, and retry with
      * an exponential per-plug backoff instead of a 3 s disconnect/reconnect
      * storm. Do not cache_disconnected() here. */
+    d->DockLinkStage=2;
+    d->DockFailDesiredMode=(long)d->DesiredMode;
+    d->DockFailActiveMode=(long)d->ActiveMode;
+    d->DockFailPublished=d->Published?1:0;
+    d->DockFailSelected=d->Selected?1:0;
+    d->DockFailTrained=d->Link.trained?1:0;
+    d->DockFailHpd=TgGpuDockConnected(a)?1:0;
+    d->DockFailEdid=TgGpuDockModes(a)>0?1:0;
+    TgGpuRecordValue("DockLinkStage",2);
+    TgGpuRecordValue("DockFailDesiredMode",d->DockFailDesiredMode);
+    TgGpuRecordValue("DockFailActiveMode",d->DockFailActiveMode);
+    TgGpuRecordValue("DockFailPublished",d->DockFailPublished);
+    TgGpuRecordValue("DockFailSelected",d->DockFailSelected);
+    TgGpuRecordValue("DockFailTrained",d->DockFailTrained);
+    TgGpuRecordValue("DockFailHpd",d->DockFailHpd);
+    TgGpuRecordValue("DockFailEdid",d->DockFailEdid);
     d->DesiredMode=0;
     if(d->LinkFailures<8)d->LinkFailures++;
     {
@@ -824,7 +1353,17 @@ failed:
             d->PanelRestorePending=FALSE;
         }
     }
-done:d->LastStatus=s;TgGpuRecordValue("DockSetTargetResult",(long)s);unlock(&d->Gate);return s;
+done:
+    d->LastStatus=s;
+    TgGpuRecordValue("B15Selected",InterlockedCompareExchange(&d->Selected,0,0)?1:0);
+    TgGpuRecordValue("B15PanelHidden",InterlockedCompareExchange(&d->PanelHidden,0,0)?1:0);
+    TgGpuRecordValue("DockActiveSource",(long)InterlockedCompareExchange(&d->ActiveSource,0,0));
+    TgGpuRecordValue("VisSource0",(long)(d->VisSource0?1:0));
+    TgGpuRecordValue("VisSource1",(long)(d->VisSource1?1:0));
+    TgGpuRecordValue("DockSourceVisible",(long)(a->Panel.SourceVisible?1:0));
+    TgGpuRecordValue("PanelSourceVisible",(long)(a->Panel.SourceVisible?1:0));
+    TgGpuRecordValue("DockSetTargetResult",(long)s);
+    unlock(&d->Gate);return s;
 }
 
 static BOOLEAN latched(TG_GPU_DOCK *d)
@@ -835,46 +1374,171 @@ static BOOLEAN latched(TG_GPU_DOCK *d)
         d->Displayed=d->Pending;d->Pending=(TG_DOCK_FLIP){0};
     } else if(d->Displayed.Address!=address||d->Displayed.Pitch!=pitch||d->Displayed.Visible!=(BOOLEAN)visible)
         d->Displayed=(TG_DOCK_FLIP){.Address=address,.Pitch=pitch,.Visible=visible};
+    d->LastLatchedAddr=(LONG)(ULONG)address;
+    d->LastLatchedVisible=visible?1:0;
+    TgGpuRecordValue("DockVideoLatchedAddr",(long)address);
+    TgGpuRecordValue("DockVideoLatchedVisible",visible?1:0);
+    TgGpuRecordValue("DockDisplayedAddr",(long)d->Displayed.Address);
+    TgGpuRecordValue("DockDisplayedPitch",(long)d->Displayed.Pitch);
+    TgGpuRecordValue("DockDisplayedVisible",d->Displayed.Visible?1:0);
+    TgGpuRecordValue("DockPendingAddr",(long)d->Pending.Address);
+    TgGpuRecordValue("DockPendingPitch",(long)d->Pending.Pitch);
+    TgGpuRecordValue("DockPendingVisible",d->Pending.Visible?1:0);
     return TRUE;
 }
 typedef struct {TG_GPU_DOCK *Dock;TG_DOCK_FLIP Flip;NTSTATUS Status;BOOLEAN Confirm;} DOCK_FLIP_ACTION;
 static BOOLEAN flip_action(PVOID context)
 {
     DOCK_FLIP_ACTION *x=context;TG_GPU_DOCK *d=x->Dock;
-    if(!d->Published||!d->Selected||d->Stopping){x->Status=STATUS_DEVICE_NOT_READY;return TRUE;}
+    const LONG active_src=d->Selected?InterlockedCompareExchange(&d->ActiveSource,0,0):0;
+    TgGpuRecordValue("DockFlipSource",(long)active_src);
+    TgGpuRecordValue("DockFlipVisibleIn",x->Flip.Visible?1:0);
+    if(!d->Published||!d->Selected||d->Stopping) {
+        x->Status=STATUS_DEVICE_NOT_READY;
+        TgGpuRecordValue("DockFlipVisibleOut",0);
+        TgGpuRecordValue("DockFlipLastResult",(long)x->Status);
+        return TRUE;
+    }
     BOOLEAN active=latched(d);
     if(x->Confirm) {
         x->Status=active&&d->Displayed.Address==x->Flip.Address&&d->Displayed.Pitch==x->Flip.Pitch&&
             d->Displayed.Visible==x->Flip.Visible&&d->Displayed.PresentId==x->Flip.PresentId?STATUS_SUCCESS:STATUS_PENDING;
+        TgGpuRecordValue("DockFlipVisibleOut",x->Flip.Visible?1:0);
+        TgGpuRecordValue("DockFlipLastResult",(long)x->Status);
         return TRUE;
     }
-    if(d->Pending.Address){x->Status=STATUS_DEVICE_BUSY;return TRUE;}
+    if(d->Pending.Address){x->Status=STATUS_DEVICE_BUSY;TgGpuRecordValue("DockFlipVisibleOut",0);TgGpuRecordValue("DockFlipLastResult",(long)x->Status);return TRUE;}
     if(!x->Flip.Address) {
-        if(x->Flip.Visible){x->Status=STATUS_INVALID_PARAMETER;return TRUE;}
-        if(!active||!d->Displayed.Address){x->Status=STATUS_SUCCESS;return TRUE;}
+        if(x->Flip.Visible){x->Status=STATUS_INVALID_PARAMETER;TgGpuRecordValue("DockFlipVisibleOut",0);TgGpuRecordValue("DockFlipLastResult",(long)x->Status);return TRUE;}
+        if(!active||!d->Displayed.Address){x->Status=STATUS_SUCCESS;TgGpuRecordValue("DockFlipVisibleOut",0);TgGpuRecordValue("DockFlipLastResult",(long)x->Status);return TRUE;}
         x->Flip.Address=d->Displayed.Address;x->Flip.Pitch=d->Displayed.Pitch;
     }
-    x->Flip.Visible=x->Flip.Visible&&d->Adapter->Panel.SourceVisible;
+    /* 39.18: per-active-source visibility. External-only active source is s1
+     * (or s0 when s0->t1 dock source was chosen); the inactive source's
+     * visibility must NEVER black out the active output. */
+    const BOOLEAN source_visible=(active_src==1)?(d->VisSource1!=0):(d->VisSource0!=0);
+    x->Flip.Visible=x->Flip.Visible&&source_visible;
+    TgGpuRecordValue("DockFlipVisibleOut",x->Flip.Visible?1:0);
+    d->VideoReady=d->Video.ready?1:0;
+    d->VideoModeW=d->Video.mode?(LONG)d->Video.mode->width:0;
+    d->VideoModeH=d->Video.mode?(LONG)d->Video.mode->height:0;
+    d->VideoPitch=(LONG)x->Flip.Pitch;
+    d->VideoAddrLow=(LONG)(x->Flip.Address&0xFFF);
     enum tg_dp_video_result r=tg_dp_video_queue(&d->Video,x->Flip.Address,x->Flip.Pitch,x->Flip.Visible!=FALSE);
     x->Status=r==TG_DP_VIDEO_OK?STATUS_SUCCESS:r==TG_DP_VIDEO_BUSY?STATUS_DEVICE_BUSY:STATUS_IO_DEVICE_ERROR;
     if(r==TG_DP_VIDEO_OK)d->Pending=x->Flip;
+    TgGpuRecordValue("DockVideoQueueCalls",(long)InterlockedIncrement(&d->DockVideoQueueCalls));
+    d->VideoQueueLast=(LONG)r;
+    TgGpuRecordValue("DockVideoQueueLastResult",(long)r);
+    TgGpuRecordValue("DockPendingAddr",(long)d->Pending.Address);
+    TgGpuRecordValue("DockPendingPitch",(long)d->Pending.Pitch);
+    TgGpuRecordValue("DockPendingVisible",d->Pending.Visible?1:0);
+    TgGpuRecordValue("DockFlipLastResult",(long)x->Status);
     return TRUE;
 }
 NTSTATUS TgGpuDockFlip(TG_GPU_ADAPTER *a,const TG_DOCK_FLIP *flip,BOOLEAN wait)
 {
-    if(wait&&KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
+    TG_GPU_DOCK *d=&a->Dock;
+    const KIRQL irql=KeGetCurrentIrql();
+    TgGpuRecordValue("DockFlipCalls",(long)InterlockedIncrement(&a->Dock.DockFlipCalls));
+    TgGpuRecordValue("FlipToDockCalls",(long)InterlockedIncrement(&a->Dock.FlipToDockCalls));
+    TgGpuRecordValue("FlipOrigin",(long)InterlockedCompareExchange(&a->Dock.FlipOrigin,0,0));
+    TgGpuRecordValue("DockFlipIrql",(long)irql);
+    TgGpuRecordValue("DockFlipWait",wait?1:0);
+    d->FlipTrIrql=(LONG)irql;d->FlipTrWait=wait?1:0;d->FlipTrPhase=0;
+    TgGpuRecordValue("DockFlipPhase",0);
+    TgGpuRecordValue("DockFlipAddr",flip?(long)flip->Address:0);
+    TgGpuRecordValue("DockFlipVisibleIn",(flip&&flip->Visible)?1:0);
+    TgGpuRecordValue("DockFlipSource",(long)(a->Dock.Selected?InterlockedCompareExchange(&a->Dock.ActiveSource,0,0):0));
+    if(!flip) {
+        d->FlipTrVisOut=0;d->FlipTrLast=(LONG)STATUS_INVALID_PARAMETER;d->FlipTrPhase=2;
+        TgGpuRecordValue("DockFlipVisibleOut",0);
+        TgGpuRecordValue("DockFlipLastResult",(long)STATUS_INVALID_PARAMETER);
+        TgGpuRecordValue("DockFlipPhase",2);
+        return STATUS_INVALID_PARAMETER;
+    }
     DOCK_FLIP_ACTION x={.Dock=&a->Dock,.Flip=*flip,.Status=STATUS_UNSUCCESSFUL};
-    if(KeGetCurrentIrql()>DISPATCH_LEVEL){(VOID)flip_action(&x);return x.Status;}
+    /* 39.20: only IRQL above DISPATCH must run inline. A wait request at
+     * DISPATCH is downgraded to a single non-blocking synchronized callback
+     * (DWM's first present can arrive at DISPATCH); never return INVALID for it. */
+    if(irql>DISPATCH_LEVEL) {
+        (VOID)flip_action(&x);
+        d->FlipTrWait=0;d->FlipTrPhase=2;d->FlipTrVisOut=x.Flip.Visible?1:0;d->FlipTrLast=(LONG)x.Status;
+        TgGpuRecordValue("DockFlipWait",0);
+        TgGpuRecordValue("DockFlipPhase",2);
+        return x.Status;
+    }
+    if(wait&&irql!=PASSIVE_LEVEL) {
+        wait=FALSE;
+        d->FlipTrWait=0;
+        TgGpuRecordValue("DockFlipWait",0);
+    }
+    if(!wait) {
+        NTSTATUS s=TgGpuPanelSynchronize(a,flip_action,&x);
+        TgGpuRecordValue("DockFlipSyncStatus",(long)s);
+        if(s!=STATUS_SUCCESS&&irql==DISPATCH_LEVEL) {
+            /* If the callback cannot be synchronized at DISPATCH, run
+             * flip_action directly (it only queues DP video / updates state). */
+            TgGpuRecordValue("DockFlipSyncFallback",1);
+            (VOID)flip_action(&x);
+            s=x.Status;
+        }
+        d->FlipTrSync=(LONG)s;
+        if(s!=STATUS_SUCCESS&&x.Status==STATUS_UNSUCCESSFUL) {
+            d->FlipTrVisOut=0;d->FlipTrLast=(LONG)s;d->FlipTrPhase=2;
+            TgGpuRecordValue("DockFlipVisibleOut",0);
+            TgGpuRecordValue("DockFlipLastResult",(long)s);
+            TgGpuRecordValue("DockFlipPhase",2);
+            return s;
+        }
+        d->FlipTrVisOut=x.Flip.Visible?1:0;d->FlipTrLast=(LONG)x.Status;d->FlipTrPhase=1;
+        TgGpuRecordValue("DockFlipVisibleOut",x.Flip.Visible?1:0);
+        TgGpuRecordValue("DockFlipLastResult",(long)x.Status);
+        TgGpuRecordValue("DockFlipPhase",1);
+        return x.Status;
+    }
     const ULONGLONG deadline=KeQueryInterruptTime()+500000;
     for(;;) {
-        NTSTATUS s=TgGpuPanelSynchronize(a,flip_action,&x);if(s!=STATUS_SUCCESS)return s;
-        if(!wait)return x.Status;
-        if(x.Confirm&&x.Status==STATUS_SUCCESS)return STATUS_SUCCESS;
+        NTSTATUS s=TgGpuPanelSynchronize(a,flip_action,&x);
+        TgGpuRecordValue("DockFlipSyncStatus",(long)s);
+        d->FlipTrSync=(LONG)s;
+        if(s!=STATUS_SUCCESS) {
+            d->FlipTrVisOut=0;d->FlipTrLast=(LONG)s;d->FlipTrPhase=2;
+            TgGpuRecordValue("DockFlipVisibleOut",0);
+            TgGpuRecordValue("DockFlipLastResult",(long)s);
+            TgGpuRecordValue("DockFlipPhase",2);
+            return s;
+        }
+        if(x.Confirm&&x.Status==STATUS_SUCCESS) {
+            d->FlipTrVisOut=x.Flip.Visible?1:0;d->FlipTrLast=(LONG)STATUS_SUCCESS;d->FlipTrPhase=1;
+            TgGpuRecordValue("DockFlipVisibleOut",x.Flip.Visible?1:0);
+            TgGpuRecordValue("DockFlipLastResult",(long)STATUS_SUCCESS);
+            TgGpuRecordValue("DockFlipPhase",1);
+            return STATUS_SUCCESS;
+        }
         if(!x.Confirm&&x.Status==STATUS_SUCCESS) {
-            if(!x.Flip.Address)return STATUS_SUCCESS;
+            if(!x.Flip.Address) {
+                d->FlipTrVisOut=x.Flip.Visible?1:0;d->FlipTrLast=(LONG)STATUS_SUCCESS;d->FlipTrPhase=1;
+                TgGpuRecordValue("DockFlipVisibleOut",x.Flip.Visible?1:0);
+                TgGpuRecordValue("DockFlipLastResult",(long)STATUS_SUCCESS);
+                TgGpuRecordValue("DockFlipPhase",1);
+                return STATUS_SUCCESS;
+            }
             x.Confirm=TRUE;
-        } else if(x.Status!=STATUS_DEVICE_BUSY&&x.Status!=STATUS_PENDING)return x.Status;
-        if(KeQueryInterruptTime()>=deadline)return STATUS_IO_TIMEOUT;
+        } else if(x.Status!=STATUS_DEVICE_BUSY&&x.Status!=STATUS_PENDING) {
+            d->FlipTrVisOut=x.Flip.Visible?1:0;d->FlipTrLast=(LONG)x.Status;d->FlipTrPhase=2;
+            TgGpuRecordValue("DockFlipVisibleOut",x.Flip.Visible?1:0);
+            TgGpuRecordValue("DockFlipLastResult",(long)x.Status);
+            TgGpuRecordValue("DockFlipPhase",2);
+            return x.Status;
+        }
+        if(KeQueryInterruptTime()>=deadline) {
+            d->FlipTrVisOut=x.Flip.Visible?1:0;d->FlipTrLast=(LONG)STATUS_IO_TIMEOUT;d->FlipTrPhase=2;
+            TgGpuRecordValue("DockFlipVisibleOut",x.Flip.Visible?1:0);
+            TgGpuRecordValue("DockFlipLastResult",(long)STATUS_IO_TIMEOUT);
+            TgGpuRecordValue("DockFlipPhase",2);
+            return STATUS_IO_TIMEOUT;
+        }
         delay_us(&a->Dock,1000);
     }
 }
@@ -887,20 +1551,65 @@ static BOOLEAN visibility(PVOID p)
     if(x->Have){x->Flip=d->Displayed;x->Flip.Visible=x->Visible;}
     return TRUE;
 }
-NTSTATUS TgGpuDockSetVisibility(TG_GPU_ADAPTER *a,BOOLEAN visible)
+NTSTATUS TgGpuDockSetVisibility(TG_GPU_ADAPTER *a,ULONG source,BOOLEAN visible)
 {
-    TG_GPU_DOCK *d=&a->Dock;if(!d->Reported)return TgGpuPanelSetVisibility(a,visible);
+    TG_GPU_DOCK *d=&a->Dock;
+    const LONG active_src=d->Selected?InterlockedCompareExchange(&d->ActiveSource,0,0):0;
+    const BOOLEAN applied=(source==(ULONG)active_src);
+    TgGpuRecordValue("VisSource",(long)source);
+    TgGpuRecordValue("VisVisible",visible?1:0);
+    TgGpuRecordValue("VisActiveSource",(long)active_src);
+    if(!applied) {
+        /* 39.19: do NOT record a non-active source's visibility at all. While
+         * internal is active, OS source1=FALSE must not poison VisSource1; while
+         * external s1 is active, OS source0=FALSE must not poison VisSource0. */
+        TgGpuRecordValue("VisIgnoredSource",(long)source);
+        TgGpuRecordValue("VisSource0",d->VisSource0?1:0);
+        TgGpuRecordValue("VisSource1",d->VisSource1?1:0);
+        TgGpuRecordValue("DockActiveSource",(long)active_src);
+        TgGpuRecordValue("VisApplied",0);
+        const BOOLEAN effective=(active_src==1)?(d->VisSource1!=0):(d->VisSource0!=0);
+        TgGpuRecordValue("DockSourceVisible",effective?1:0);
+        TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
+        return STATUS_SUCCESS;
+    }
+    /* Only the active source's own visibility is recorded. */
+    if(source==0)d->VisSource0=visible?1:0;
+    else if(source==1)d->VisSource1=visible?1:0;
+    const BOOLEAN effective=visible?1:0;
+    TgGpuRecordValue("VisIgnoredSource",-1);
+    TgGpuRecordValue("VisSource0",d->VisSource0?1:0);
+    TgGpuRecordValue("VisSource1",d->VisSource1?1:0);
+    TgGpuRecordValue("DockActiveSource",(long)active_src);
+    TgGpuRecordValue("VisApplied",1);
+    TgGpuRecordValue("DockSourceVisible",effective?1:0);
+    TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
+    if(!d->Reported) {
+        NTSTATUS s=TgGpuPanelSetVisibility(a,effective);
+        TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
+        return s;
+    }
     NTSTATUS s=lock(&d->Gate);if(s!=STATUS_SUCCESS)return s;
-    if(!d->Selected||!d->Published){s=TgGpuPanelSetVisibility(a,visible);unlock(&d->Gate);return s;}
-    DOCK_VISIBILITY x={.Dock=d,.Visible=visible};
+    if(!d->Selected||!d->Published){
+        s=TgGpuPanelSetVisibility(a,effective);
+        TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
+        unlock(&d->Gate);return s;
+    }
+    DOCK_VISIBILITY x={.Dock=d,.Visible=effective};
     const ULONGLONG deadline=KeQueryInterruptTime()+500000;
     do {
         s=TgGpuPanelSynchronize(a,visibility,&x);if(s!=STATUS_SUCCESS||x.Have||!d->Published)break;
         if(!d->Pending.Address)break;
         delay_us(d,1000);
     }while(KeQueryInterruptTime()<deadline);
-    if(s==STATUS_SUCCESS&&x.Have)s=TgGpuDockFlip(a,&x.Flip,TRUE);
+    if(s==STATUS_SUCCESS&&x.Have) {
+        TgGpuRecordValue("DockFlipReapplyCalls",(long)InterlockedIncrement(&d->DockFlipReapplyCalls));
+        InterlockedExchange(&d->FlipOrigin,3);
+        s=TgGpuDockFlip(a,&x.Flip,TRUE);
+    }
     else if(s==STATUS_SUCCESS&&d->Pending.Address)s=STATUS_IO_TIMEOUT;
+    TgGpuRecordValue("PanelSourceVisible",a->Panel.SourceVisible?1:0);
+    TgGpuRecordValue("DockSourceVisible",effective?1:0);
     unlock(&d->Gate);return s;
 }
 NTSTATUS TgGpuDockControlVblank(TG_GPU_ADAPTER *a)
@@ -914,6 +1623,7 @@ BOOLEAN TgGpuDockInterrupt(TG_GPU_ADAPTER *a)
 {
     TG_GPU_DOCK *d=&a->Dock;
     if(!d->Published||!tg_dp_video_ack_vblank(&d->Video))return FALSE;
+    TgGpuRecordValue("DockVblankAckCount",(long)InterlockedIncrement(&d->DockVblankAckCount));
     (VOID)latched(d);
     if(!d->Selected||d->Stopping)return TRUE;
     const DXGKRNL_INTERFACE *dxgk=&a->Engine.Dxgk;

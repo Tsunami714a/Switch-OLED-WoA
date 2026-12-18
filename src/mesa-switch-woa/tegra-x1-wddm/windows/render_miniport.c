@@ -1,10 +1,11 @@
-/* SPDX-License-Identifier: MIT */
+﻿/* SPDX-License-Identifier: MIT */
 #include "adapter.h"
 #include "allocation.h"
 #include "query.h"
 #include "reset_backend.h"
 #include "submit_ddi.h"
 extern void TgGpuRecordValue(const char *,long);
+extern void TgGpuResetTripwires(void);
 #ifdef TG_GPU_NATIVE_TEST_VERSION
 #include "native_start_test.h"
 #endif
@@ -129,6 +130,11 @@ static NTSTATUS start_device(PVOID context,DXGK_START_INFO *start,
     DXGKRNL_INTERFACE *dxgk,ULONG *sources,ULONG *children)
 {
     TG_GPU_ADAPTER *a=context;
+    /* K4: stamp 0xDEAD sentinels + KmdBuild/BootId before any DDI or dock
+     * write. This is the first StartDevice action (AUDIT2 K4). */
+    TgGpuResetTripwires();
+    TgGpuRecordValue("KmdCanaryStartDevice",3922);
+    TgGpuDockTraceReset(a);
     TgGpuRecordStartup(a,TgGpuStartupEntering,STATUS_PENDING);
 #ifdef TG_GPU_PAGING_DIAGNOSTICS
     InterlockedExchange(&g_PagingFailureRecorded, 0);
@@ -190,24 +196,29 @@ static NTSTATUS start_device(PVOID context,DXGK_START_INFO *start,
         return status;
     }
     map_post_display(a);
-    *sources=*children=1;
+    *sources=2;*children=2;
     a->Panel.ChildReported=TRUE;
     record_status(L"AulaBrightnessStatus",TgGpuBrightnessStart(a));
     NTSTATUS dock_status=TgGpuDockStart(a);
     record_status(L"DockStatus",dock_status);
-    /* Advertise target 1 whenever the board supports the dock, even if the
-     * initial TgGpuDockStart() could not create its thread yet (adapter_reset
-     * retries later). Otherwise QueryChildRelations sees count=1, NotifyReady
-     * never latches and the dock child can never be indicated to the OS. */
-    if(a->Resources.DockAvailable) {
-        a->Dock.Target = a->Panel.Boot.TargetId==0?1:0;
-        a->Dock.Reported=TRUE;
-        *children=2;
-    } else {
-        a->Dock.Reported=FALSE;
-        *children=1;
-    }
+    /* 39.17: fixed 2 sources / 2 children. No StartDevice wait and no dynamic
+     * child count: s0=internal t0, s1=external t1. Offline/handheld still
+     * reports t1 as an Interruptible child; QueryChildStatus returns Connected=0
+     * until the dock is really online (B1 fixed: online is external evidence). */
+    a->Dock.Target=a->Panel.Boot.TargetId==0?1:0;
+    a->Dock.Reported=TRUE;
+    TgGpuRecordValue("SourceCount",2);
+    *sources=2;
+    *children=2;
+    TgGpuRecordValue("DockAvailable",a->Resources.DockAvailable?1:0);
+    TgGpuRecordValue("DockBoard",(long)a->Resources.DockBoard);
+    TgGpuRecordValue("DockStartStatus",(long)dock_status);
     TgGpuRecordValue("DockChildren",(long)*children);
+    /* 39.22: short 300 ms wait for TgGpuDockOnline only (no dock => immediate),
+     * so the first QueryChildRelations usually sees target1 connected and
+     * QueryChildStatus does not start with Early=1. Fixed 2 children/sources. */
+    (VOID)TgGpuDockWaitOnline(a,300);
+    TgGpuRecordValue("KmdCanaryStartChildren",(long)*children);
 #endif
     if(status==STATUS_SUCCESS)TgNvdecAdapterInitialize(a);
     if (NT_SUCCESS(status)) {
@@ -233,11 +244,11 @@ static NTSTATUS set_power(PVOID context,ULONG uid,DEVICE_POWER_STATE state,POWER
         TgGpuRecordValue("DockPowerState",(long)state);
         if(state!=PowerDeviceD0) {
             if(InterlockedCompareExchange(&a->Dock.Selected,0,0))
-                (VOID)TgGpuDockSetTarget(a,uid,0,FALSE);
+                (VOID)TgGpuDockSetTarget(a,uid,0,FALSE,uid);
             return STATUS_SUCCESS;
         }
         if(InterlockedCompareExchange(&a->Dock.Selected,0,0)&&a->Dock.DesiredMode&&TgGpuDockConnected(a))
-            return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,TRUE);
+            return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,TRUE,uid);
         TgGpuRecordValue("DockPowerD0Skip",1);
         return STATUS_SUCCESS;
     }

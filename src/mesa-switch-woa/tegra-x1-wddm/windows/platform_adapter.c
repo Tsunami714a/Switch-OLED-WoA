@@ -1,11 +1,13 @@
-/* SPDX-License-Identifier: MIT */
+﻿/* SPDX-License-Identifier: MIT */
 #include "adapter.h"
 #include "gr_firmware_io.h"
+extern void TgGpuRecordValue(const char *,long);
 NTSTATUS TgGpuStartPlatformAdapter(TG_GPU_ADAPTER *a)
 {
     TG_GPU_FIRMWARE firmware={0};struct tg_gpu_power_io io;UCHAR address=0;
     NTSTATUS status,cleanup;
     PAGED_CODE();
+    TgGpuRecordValue("KmdCanaryPlatform",3929);
     if(!a || a->State!=TgGpuAdapterReady || !a->EngineReady || !a->QueueReady ||
        a->Platform.Bridge || a->Platform.Resources || a->Hardware.Engine ||
        a->Engine.HardwareOwner || a->Worker.Thread)
