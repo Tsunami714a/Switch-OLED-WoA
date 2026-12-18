@@ -6,7 +6,7 @@
 
 | 项目 | 用途 | 来源/版本 |
 |---|---|---|
-| `mesa-switch-woa` | Mesa / Tegra X1 WDDM KMD（本仓库 `src/mesa-switch-woa` 与 `patches/dock-kmd-build38.patch` 的基础） | `https://github.com/ruje0504-2/mesa-switch-woa`，本地分支 `build25-dock`；上游 `main` 无 dock 代码 |
+| `mesa-switch-woa` | Mesa / Tegra X1 WDDM KMD（本仓库 `src/mesa-switch-woa` 与 `patches/dock-kmd-build39.30.patch` 的基础） | `https://github.com/ruje0504-2/mesa-switch-woa`，本地分支 `build25-dock`；上游 `main` 无 dock 代码 |
 | `winx` | 上游参考：`SwitchBattery/bm92_dock.h`（底座协议）、`SwitchFan/dp_rail.h`、UEFI `DockHpd`/`GpuDockWindowsResources` | `https://github.com/ruje0504-2/winx`，commit `c029710` / `11f0045`；**无 KMD dock 实现** |
 | `windows-switch` | UEFI、XUSB/USB、`usb-win11only.patch`、`swbatt`/`swhid` 基础 | `https://github.com/DanilKhmyrov/windows-switch`，本地分支 `main`；其 README 将 dock 列为待测 |
 | `Windows-for-Switch-Drivers` / `drv-up1205` | HDH-001 `TegraXusb` + `switchbattery` port power 参考 | `https://github.com/ruje0504-2/Windows-for-Switch-Drivers`（`drv-up1205`，`switchbattery 1.0.0.7`） |

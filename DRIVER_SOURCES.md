@@ -51,7 +51,7 @@
 - `bm92_dock.h` 文件头声明：
   - `SPDX-License-Identifier: GPL-2.0-or-later`
   - 改编自 CTCaer 的 `bm92txx.c`（Copyright 2020-2023 CTCaer），Switchroot kernel `2d0059fd3167a8df756de2aa0489d4aa70a9fc15`；板级 lane 数来自 DTS `cf785c4c176499b301170d79fe57b77f365b73cd`。
-- 本地 `src/switchbattery/switchbattery.c` 为当前 **1.0.0.30** 源码（`F:\switch-woa\build\switchbatt-30-pkg\switchbattery.c`）；相对 WinX 基础版本的本地演进包括（按版本）：
+- 仓库 `src/switchbattery/switchbattery.c` 为 **1.0.0.30** 源码（`F:\switch-woa\build\switchbatt-30-pkg\switchbattery.c`）；设备当前运行 **1.0.0.31 测试版**（`0543E05B…`，63,904 B），31 仅作为测试版二进制/记录，仓库未含 31 源码。相对 WinX 基础版本的本地演进包括（按版本）：
   - 1.0.0.18 → 1.0.0.20：SwitchBattery 合并 WinX `bm92_dock`、DP Alt 回调、电池/充电逻辑；
   - 1.0.0.21–1.0.0.24：OTG port power（`SwBatUsbPortInit`、PX3/PK5、BQ OTG）、host 判定放宽、`DbgStage`；
   - 1.0.0.25：`SwBatDockPoll` Ready 后周期重入 `SwDockHubDelay` 重发 HubOn、`DockOldHub`/`DockHubResend` trace、Sink 先调 `SwBatConfigureSink`；
@@ -65,7 +65,7 @@
 
 ## 4. swbatt / swhid 出处
 
-- `swbatt`：基础为 `DanilKhmyrov/windows-switch` 的 `drivers/swbatt/swbatt.c`（GPL-2.0）；本地变体位于 `src/swbatt/swbatt.c`（当前 **v6**，`build/swbatt-v6/swbatt.c`，`F09CC217…`），主要改动：I2C1-off（`Transfer`/`PdRead`/`PdReadBytes` 全部不触碰 I2C1 控制器）、DP rail supply 预置、GPU PMIC bridge 适配、与 switchbattery 分工。v6 的已知取舍：gauge/TMP451/ALC5639 失效、风扇恒 100%、软件过温关机与耳机切换失效；v7（经 SB IOCTL/SPB 恢复温度/风扇/过温）评估为**暂不建议改**（当前 UEFI v4 DSDT 无 TMP451 SPB 连接），见 `notes/fix-switchbattery.md` §8.5。
+- `swbatt`：基础为 `DanilKhmyrov/windows-switch` 的 `drivers/swbatt/swbatt.c`（GPL-2.0）；本地变体位于 `src/swbatt/swbatt.c`（当前 **v6**，`build/swbatt-v6/swbatt.c`，`F09CC217…`），主要改动：I2C1-off（`Transfer`/`PdRead`/`PdReadBytes` 全部不触碰 I2C1 控制器）、DP rail supply 预置、GPU PMIC bridge 适配、与 switchbattery 分工。v6 的已知取舍：gauge/TMP451/ALC5639 失效、风扇恒 100%、软件过温关机与耳机切换失效；v7（经 SB IOCTL/SPB 恢复温度/风扇/过温）评估为**暂不建议改**（v4 DSDT 基线下无 TMP451 SPB 连接），见 `notes/fix-switchbattery.md` §8.5。
 - `swhid`：基础为 `windows-switch` 的 `drivers/swhid/swhid.c`；本地改动为 I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（`patches/windows-switch-swbatt-swhid.patch`）。
 - 许可证：`windows-switch` 为 **GPL-2.0**（`LICENSES/windows-switch-GPL-2.0.txt`）。
 
@@ -76,7 +76,7 @@
 | `tgd3d` D3D UMD、NVK Vulkan | `ruje0504-2/mesa-switch-woa`（本仓库只含 KMD `tegra-x1-wddm`） |
 | `SwitchFan`、`SwitchCpuClock`、`switchaudio` | WinX / hayato / `Windows-for-Switch-Drivers` 平台驱动；本仓库未展开 |
 | `tegraxusb`（XUSB Falcon mailbox，`XFW0`） | WinX / `drv-up1205`；本机未安装（`XFW0` Problem 28 为已知正常项） |
-| UEFI / `usb-win11only.patch` / DSDT | `DanilKhmyrov/windows-switch` 与本地 UEFI v4；不在此源码目录 |
+| UEFI / `usb-win11only.patch` / DSDT | 当前 pathmatch U14 DEBUG（bl33 `D7BF6FF9…`）；基础为 `DanilKhmyrov/windows-switch`；不在此源码目录 |
 | `switchbattery` 早期 hayato 版（旧回调） | 历史构建在 `F:\switch-woa\build\hayato-drivers\`，未纳入本仓库 |
 
 ## 6. 相关补丁与报告
