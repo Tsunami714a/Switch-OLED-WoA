@@ -4,7 +4,7 @@
 > [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)
 
 > ## ⭐ GPU 驱动（重点）：桌面 **60 FPS**
-> 本机使用**本项目修改适配的 GPU 驱动栈**（从 `ruje0504-2/mesa-switch-woa` 的上游 WDDM/UMD 源码拿过来适配到 Switch OLED），不是 Microsoft Basic Display：`tegragpurender` KMD（39.30/v232，`AA6ABA7D`，468,384 B，`oem26.inf`，`Tegra X1 (GM20B)`，驱动版本 `0.1.0.213`，`HardwareStatus=0`，`BootGpuMeasuredKhz=729600`）+ ARM64 `tegragpuno3d.dll` UMD（`56143129…`）；桌面以 **60 FPS（60 Hz VSync）** 运行。详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
+> 本机使用**本项目在上游基础上深度改造的 GPU 驱动栈**（起点为 `ruje0504-2/mesa-switch-woa`，本项目完成 OLED bring-up、KMD 高度重构和 UMD ARM64 重建），不是 Microsoft Basic Display：`tegragpurender` KMD（39.30/v232，`AA6ABA7D`，468,384 B，`oem26.inf`，`Tegra X1 (GM20B)`，驱动版本 `0.1.0.213`，`HardwareStatus=0`，`BootGpuMeasuredKhz=729600`）+ ARM64 `tegragpuno3d.dll` UMD（`56143129…`）；桌面以 **60 FPS（60 Hz VSync）** 运行。详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
 
 # Switch OLED WoA
 
@@ -16,7 +16,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：
 
-- **掌机模式**：开机进入桌面、GPU/TDR 稳定、内屏与触摸、60 FPS 桌面、电量/充电、WiFi/SSH、按键/手柄、风扇温控、直插 USB-C OTG 等日常能力。当前主要缺口：风扇仍是 100%、Joy-Con 滑轨驱动未部署、直插 OTG 未通、睡眠/待机策略待完善。
+- **掌机模式**：开机进入桌面、GPU/TDR 稳定、内屏与触摸、60 FPS 桌面、电量/充电、WiFi/SSH、音频/HID、按键/手柄、风扇温控、直插 USB-C OTG 等日常能力。当前主要缺口：风扇仍是 100%、Joy-Con 滑轨驱动未部署、直插 OTG 未通、睡眠/待机策略待完善。
 - **底座模式**：HDMI 视频输出、底座 USB hub/有线网络/键鼠、充电、自动切屏、稳定运行与底座热插拔。当前已完成 1920×1080@60Hz 视频输出；主要缺口：USB hub 仍未枚举、自动切 1080p 的冷启动复测未做、底座热插拔不支持、风扇温控未接；新 HDMI 显示器整屏蓝是独立问题。
 
 具体进度和证据见 `STATUS.md` 及 `notes/`。
@@ -41,13 +41,13 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 底座 HDMI 视频输出 | ✅ 已解决 | 当前外接显示器 **1920×1080@60Hz** 已由用户目视确认；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 开机自动切外屏（脚本 Width 1920，冷启动自动复测待做）；新 HDMI 显示器整屏蓝是独立未解决问题 |
 | 底座 USB hub | ❌ 未枚举 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub `VID_057E&PID_200C` 仅 PHANTOM；U14 pathmatch 未修好；`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔掉、底座彻底断电均无效；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
 | USB-C OTG 直插 U盘 | ❌ 未通 | 当前直插 `UsbcState=0`、`UsbcBqReg01=0x10`、`UsbcStatus2=0`；port power/SPDSRC 问题仍在排查 |
-| 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 构建未完成、**未部署** |
+| 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 时钟/pinmux 构建中、**未部署** |
 
 **最新状态（2026-12-19）**：UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常）；底座 HDMI 视频输出已验证 **1920×1080@60Hz**（KMD 39.30 + ARM64 UMD `56143129…`，用户目视确认）；底座 USB hub 仍未枚举（root port 5 `VID_0000&PID_0002` Problem 43，U14 pathmatch 等均未修好；dock USB 审计已完成，见 `notes/dock-usb-audit-20261219.md`）。详见 `STATUS.md`、`notes/uefi-build-path-hang-20261219.md`、`notes/os-display-39.30-20261219.md`、`notes/dock-usb-20261219.md`。
 
 ### 1.1 现在是否可以正常运行？
 
-**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR、60 FPS 桌面、**电池图标/充电**稳定；**底座 HDMI 视频输出已解决（当前显示器 1080p60）**；但**底座 USB hub、直插 U盘 OTG 目前仍不能用**，**手柄滑轨未部署**，**风扇仍 100% 满转**；新 HDMI 显示器整屏蓝为独立问题（暂缓）。
+**掌机模式可以正常开机进入 Windows 11 桌面并满足基本日常使用（离完整双模式日用基线仍有差距）**：GPU/TDR、60 FPS 桌面、**电池图标/充电**稳定；**底座 HDMI 视频输出已解决（当前显示器 1080p60）**；但**底座 USB hub、直插 U盘 OTG 目前仍不能用**，**手柄滑轨未部署**，**风扇仍 100% 满转**；新 HDMI 显示器整屏蓝为独立问题（暂缓）。
 
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
@@ -56,7 +56,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 底座 HDMI 外接显示 | ✅ 已解决 | 当前显示器外接 **1920×1080@60Hz** 已验证；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 自动切外屏，脚本 Width 1920（冷启动自动复测待做） |
 | 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub 仅 PHANTOM；U14 pathmatch 未修好；HubResend/Force 已关；审计完成，根因候选 UEFI pad 或 D+/D− 硬件 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
-| 手柄滑轨 Joy-Con（直插、不配对） | ⏳ 还不能用 | `swrail` 右滑轨驱动 + ACPI/DSDT 已构建；UEFI 构建未完成、未安装 |
+| 手柄滑轨 Joy-Con（直插、不配对） | ⏳ 还不能用 | `swrail` 右滑轨驱动 + ACPI/DSDT 已构建；UEFI 时钟/pinmux 构建中、未部署 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
 | 底座热插拔 | ❌ 不支持 | 拔插后底座 LED 灭、状态残留，必须整机重启 |
 
