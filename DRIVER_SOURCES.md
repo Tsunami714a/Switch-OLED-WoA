@@ -16,6 +16,8 @@
 
 > **GPU 驱动（重点）**：`tegragpurender` KMD（当前 39.30/v232，`AA6ABA7D…`，驱动版本 `0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ 配套 UMD `TegraGpuD3DVk.dll`（当前 ARM64 `56143129…`）；**桌面 60 FPS（60 Hz VSync）**，不是 Microsoft Basic Display。详见 `reports/gpu-driver-60fps-20261218.md`、`notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64-20261219.md`。NVK 未安装。
 
+> **出处说明**：本项目不是从零原创 GPU 驱动。WDDM KMD 与 `tgd3d`/NVK 的基础源码均来自 `ruje0504-2/mesa-switch-woa`；本项目把这些上游源码拿过来后，做了 OLED 适配、部分 WDDM/TDR 问题修复、dock/DP/MPO 集成、本地构建和 ARM64 UMD 等修改。
+
 ## 2. KMD（`tegragpurender`）出处
 
 - 上游仓库：`https://github.com/ruje0504-2/mesa-switch-woa`（Mesa Switch for Windows ARM64：GM20B WDDM KMD、`tgd3d` D3D UMD、NVK Vulkan）。
