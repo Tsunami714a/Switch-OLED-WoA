@@ -18,9 +18,9 @@
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30（当前 `AA6ABA7D…`，468,384 B）；TDR 已稳定；`tegragpurender` RUNNING |
-| 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.30** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
+| 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.31 测试版** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
 | 底座 HDMI 外接显示 | ✅ 可以 | KMD 39.30 + ARM64 UMD `56143129…`；外接 **1920×1080@60 Hz** 已由用户目视确认；DWM 稳定；`OsEnumAutoDock` 脚本 Width 1920（冷启动自动验证待做） |
-| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=1` 无 HPD 上升沿，audit 认为 HubOn 无关 |
+| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；U14 pathmatch 未修好；root-hub 重启、HDMI 拔掉、底座断电均无效；Claude dock USB 审计待取 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
 | 底座热插拔 | ❌ 不支持 | 必须整机重启 |
@@ -33,7 +33,7 @@
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
 | 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | KMD 39.30 + ARM64 UMD；外接 1920×1080@60 Hz 已验证；自动切 1080p 冷启动复测待做 |
-| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；`HubResend=1` 未触发（无 HPD 沿）；HubOn 方案不成立，需硬件/复用排查 |
+| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；HubResend/Force 已关仍失败；U14 未修好；等 Claude dock USB 审计，可能需 U7 Linux golden dump |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100%；温度回退 40°C 保护 |
 | 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 已发布到 GitHub；随验证更新 |
@@ -115,6 +115,8 @@ DockNotified=1, DockNotifyChildStatus=0
 - 已知限制：单 source，仅推荐外接单屏，不支持 Extend 双屏；**禁止**在 `open_port`/`d->Gate` 内停面板（build28/29 BSOD 教训）。
 
 ### 2.4 底座 USB hub 不枚举（待验证修复）
+
+> **2026-12-19 本轮更新**：以下为 1.0.0.28/29 时期的记录。当前已试路径对齐 U14、`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔出冷启动、底座彻底断电冷启动，仍不枚举；最新状态见 `notes/dock-usb-20261219.md`。
 
 - 现象：`DockPhase=10`、`DockConfigured=1`、`DockHubReady=1`、`DockNintendo=1`、`DockLanes=2`、`DpAltUp=1`；但 `VID_057E&PID_200C` **Disconnected**、`USB\VID_0000&PID_0002` **Problem 43**；无 U盘。
 - 唯一一次 hub Started：switchbattery 1.0.0.19，20:13:30（DP 线接着）；20:19:36 拔 DP 线后同一驱动下变 Disconnected；之后 1.0.0.20/21/23 多轮底座重启未再 Started。
