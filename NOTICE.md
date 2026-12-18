@@ -15,7 +15,7 @@
 
 ## 特别鸣谢
 
-- 特别感谢 **ruje0504-2**（[mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者）开放 GM20B WDDM KMD、`tgd3d` 与 Mesa NVK。**WDDM KMD 主体与上游 WDDM 2.6/TDR 工作来自该项目**；本项目的 WDDM KMD/GPU 驱动栈是从该项目拿过来后由本项目修改、修复并适配到 Switch OLED 的（**非从零原创**）；本地工作还包括 OLED 适配与移植、四类 WDDM 查询问题反馈、部分 WDDM/TDR 问题定位与修复、dock/DP/MPO 本地集成、ARM64 UMD 构建、60 FPS 桌面与底座显示等。
+- 特别感谢 **ruje0504-2**（[mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者）开放 GM20B WDDM KMD、`tgd3d` 与 Mesa NVK。**WDDM KMD 主体与上游 WDDM 2.6/TDR 工作来自该项目**；当时拿到的 GPU 部分只是一个有基础但远不完善的雏形，本项目的 WDDM KMD/GPU 驱动栈是从该项目拿过来后，**一步一步修改、修复并适配到 Switch OLED 的**（非从零原创，也不是上游现成可用版本）；本地工作还包括 OLED 适配与移植、四类 WDDM 查询问题反馈、部分 WDDM/TDR 问题定位与修复、dock/DP/MPO 本地集成、ARM64 UMD 构建、60 FPS 桌面与底座显示等。
 
 ## 许可证
 
