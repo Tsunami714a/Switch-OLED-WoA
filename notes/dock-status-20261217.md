@@ -1,4 +1,6 @@
-# Switch OLED 底座（Dock）问题排查报告（给 Gemini 审查）
+# Switch OLED 底座（Dock）问题排查报告（供审查）
+
+> 本报告是 2026-12-17 的历史排查记录；后续审计与当前状态见 `notes/dock-usb-20261219.md`、`STATUS.md`。
 
 - 时间：2026-12-17 23:30（Asia/Shanghai）
 - 机器：Nintendo Switch OLED（Tegra X1+ / T210B01，Aula 板，`RsrcDockChip=0x2120`、`RsrcDockBoardId=0x40000` / board=3）
@@ -167,7 +169,7 @@ DpAltCaps=0xc0005
 - **Win+P / DisplaySwitch**：SSH 在 session 0，直接 `DisplaySwitch` 无效；通过计划任务（`LogonType Interactive`，session 1）跑 `/external`、`/extend`，LastTaskResult=0，但 KMD 从未收到 target1；`SetDisplayConfig` 任务挂起（267009）；`SendKeys` Win+P 也挂起。**尚未确认 Windows 显示拓扑里是否真的包含 target1**。
 - **未尝试**：在 KMD 侧强制隐藏集成面板/上报集成 disconnected；实现真正的 `RecommendFunctionalVidPn`；用 `QueryDisplayConfig` 在 session1 列出实际路径。
 
-### 3.5 假设（请 Gemini 重点审）
+### 3.5 假设（请重点审）
 
 1. **`recommend_functional` 返回 `NO_RECOMMENDED` 是否会导致 Window 在 hotplug 时不把 target1 加进可用拓扑**？Windows 的 `RecommendFunctionalVidPn` 在 `IndicateChildStatus(connected)` 后是否必然会要求驱动给出包含外接 target 的推荐拓扑？如果返回 NO，OS 是否可能保留旧拓扑（只含集成 target 0）而不自动扩展？
 2. 如果 `recommend_functional` 不是原因，**为什么 `QueryChildStatus=connected`、monitor Started、`DockModes=3`、`recommend_monitor_modes` 成功的情况下，Win+P/DisplaySwitch 仍不出现外接 target**？需要检查 `is_supported`、`enumerate_modes`、`validate_commit` 的哪一步被 OS 拒绝（例如 external 的 `pinned_source/pinned_target` 状态、`PanelModeUnpinned`、`dock_mode` 的 ID 映射、`source_layout` 的 stride/pitch 校验）。
@@ -225,7 +227,7 @@ DpAltCaps=0xc0005
 - 直插 U盘测试受 OTG port power 影响，不能用于判定 dock hub。
 - 未尝试：HubOn 重发/延迟/改到 DP 之后；`old_hub`/`v[11]` 追踪；`SwBatDpAltCheck` 与 WinX `SwDockTick` 的冲突处理；hub 供电/复位（若 dock 侧有 GPIO/BM92T 命令）。
 
-### 4.5 假设（请 Gemini 重点审）
+### 4.5 假设（请重点审）
 
 1. `bm92_dock.h` 的 `HubOn` 已经发送并被 ACK（`DockHubReady=1`），但 hub 依然 Problem 43——是 HubOn 发送**时机太早**（在 DP Alt/EnterDp 完成前）还是**顺序/次数**不对？上游 `SmDockTick` 是否要求 `HubOn` 之后再做别的操作（例如 USB role、DP 配置）？
 2. `old_hub` 判定（`v[11]&2`）是否正确？若 `old_hub=1`，`hub_ready=0`；当前 `DockHubReady=1` 说明逻辑走了 `!old_hub`。有没有可能 dock 固件需要 `HubOn` **重发**（在 DP 已配置后）而 WinX 只发一次？
@@ -293,7 +295,7 @@ $args=@('-i',$key,'-o','StrictHostKeyChecking=no','-o','UserKnownHostsFile=C:\Us
 
 ---
 
-## 8. 给 Gemini 的具体问题（可直接复制）
+## 8. 给审查者的问题（可直接复制）
 
 1. WDDM 热插拔语义：当 `DxgkCbIndicateChildStatus(connected)` 成功、monitor Started、`TgGpuDockModes=3`、`recommend_monitor_modes` 已添加 720p/1080p 两个模式，但 `DxgkDdiRecommendFunctionalVidPn` 直接返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN` 时，Windows 是否可能保留旧拓扑（仅集成 target0）而不把 target1 加入可用显示？`RecommendFunctionalVidPn` 返回 NO 在 WDDM 1.2+/Windows 11 的准确语义是什么？
 2. 若要使 Win+P/显示切换看到 target1，KMD 侧最小、正确的修改是什么：实现 `RecommendFunctionalVidPn` 推荐 external target（请给 `DXGK_VIDPN_INTERFACE` 调用骨架），还是修 `is_supported`/`enumerate_modes` 的某个判定，或 KMD 在 dock connected 时隐藏集成/上报 disconnected（风险）？

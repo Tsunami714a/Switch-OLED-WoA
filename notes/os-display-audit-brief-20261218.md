@@ -1,10 +1,12 @@
-# Switch OLED WoA — 外屏/Dock/PD/I2C 代码审计任务书（给外部 AI）
+# Switch OLED WoA — 外屏/Dock/PD/I2C 代码审计任务书（给外部审查）
+
+> 本文件是 2026-12-18 的任务书（历史）；当前显示状态见 `notes/os-display-39.30-20261219.md`、`STATUS.md`。
 
 - 生成时间：2026-12-18 16:30（Asia/Shanghai）
 - 目标机器：Nintendo Switch OLED（Aula，Tegra X1/GM20B，WoA ARM64，Windows 11 22631）
-- 目的：请外部 AI **做源码级审计**，找出“外接显示器（dock DP→HDMI/DP）无法被 Windows 枚举/提交”的最后根因，并审计本轮 KMD/switchbattery/swbatt 改动是否有错、给可执行补丁。
+- 目的：请外部审查 **做源码级审计**，找出“外接显示器（dock DP→HDMI/DP）无法被 Windows 枚举/提交”的最后根因，并审计本轮 KMD/switchbattery/swbatt 改动是否有错、给可执行补丁。
 - 约束：**只读审计、给分析与补丁建议，不要部署、不要重启设备、不要 push**；不要把凭据写入报告（SSH/VPS 凭据不在本文件）。
-- 附：此前已有三轮 Claude 审计（见 §9），本轮是在它们结论基础上的最新现场；请同时**审这些结论本身**，有错请直接指出。
+- 附：此前已有三轮 审计（见 §9），本轮是在它们结论基础上的最新现场；请同时**审这些结论本身**，有错请直接指出。
 
 ---
 
@@ -33,7 +35,7 @@ EnumCount=10; EnumPaths=1; EnumPathsMax=1; EnumTarget=0; EnumTarget1=0xFFFFFFFF;
 SetTargetSeen=1; SetTimingsSeen=1; ValidateSeen=0xDEAD; CommitSeen=0xDEAD; SetTimingsPathCount=1; ActiveTarget=0; set_timings=0; commit=0xDEAD
 DockSetTargetExternal=0; DockSelected=0; LinkTrained=0
 ```
-解读：`AlwaysConnected` 后 OS 不再调 `QueryChildStatus`（`Calls/Early/Connected/TgDock` 全 0xDEAD）；OS 反复用 external 2-path 问 `IsSupportedVidPn`（`IsSupExtCount=57`、`IsSupExtResult1=1`），但**从未把 target1 放进 `EnumCofunc` 的 VidPn**（`EnumSawTarget1=0`、`EnumPathsMax=1`），也未调用 `ValidateCommit`/`SetTimings`（`ValidateSeen/CommitSeen=0xDEAD`；`SetTargetSeen/SetTimingsSeen=1` 是内屏 target0 的调用，`SetTimingsActiveTarget=0`）。**按约定停止继续堆 KMD 版本**；外部 AI 重点审计“OS 为什么不把 target1 放进 Enum/Commit”，以及 OS 侧/CCD/`IsSupExtSrc=2` 的影响。当前 C: 保持 39.16（内部显示正常、I2C 正常）；需要更保守可回滚到 39.15（`.b3915`）或 39.14（`.b3914`）。
+解读：`AlwaysConnected` 后 OS 不再调 `QueryChildStatus`（`Calls/Early/Connected/TgDock` 全 0xDEAD）；OS 反复用 external 2-path 问 `IsSupportedVidPn`（`IsSupExtCount=57`、`IsSupExtResult1=1`），但**从未把 target1 放进 `EnumCofunc` 的 VidPn**（`EnumSawTarget1=0`、`EnumPathsMax=1`），也未调用 `ValidateCommit`/`SetTimings`（`ValidateSeen/CommitSeen=0xDEAD`；`SetTargetSeen/SetTimingsSeen=1` 是内屏 target0 的调用，`SetTimingsActiveTarget=0`）。**按约定停止继续堆 KMD 版本**；外部审查 重点审计“OS 为什么不把 target1 放进 Enum/Commit”，以及 OS 侧/CCD/`IsSupExtSrc=2` 的影响。当前 C: 保持 39.16（内部显示正常、I2C 正常）；需要更保守可回滚到 39.15（`.b3915`）或 39.14（`.b3914`）。
 
 **已经确认解决**
 1. **I2C1**：39.10 前 boot 约 98s 后 I2C1 进入不可恢复超时（tegra210i2c `Timeouts` ~35/s、gauge/charger/PD 全 `0xC00000B5`）。换 SB 1.0.0.29 + swbatt v6（关闭 `PdRead`/`PdReadBytes` 对 I2C1 的直接操作）后：`Timeouts=34928` 12 秒不增、`GaugeTick` 前进、`LastGaugeError/LastChargerError=0`、`PdFailures=0`、`Cap=99`。**I2C1 修复属实**，且 hekate/大气层能读电池/PD，排除了硬件/接触问题。
@@ -79,8 +81,8 @@ DockSetTargetExternal=0; DockSelected=0; LinkTrained=0
 | SB 1.0.0.29 源码/产物 | `build\switchbatt-29-pkg\switchbattery.c`、`switchbattery.sys`、`bm92_dock.h`、`switchbattery.inf` |
 | SB 补丁/构建脚本 | `build\patch-sb29.py`、`build\build-sb29.ps1` |
 | swbatt v6 源码/产物 | `build\swbatt-v6\swbatt.c`、`swbatt_f.sys`；`build\patch-swbatt-v6.py`、`build\build-swbatt-v6.ps1` |
-| Claude 审计报告 3 份 | `notes\claude-pd-i2c-audit-20261218.md`（最新 PD/I2C 专项，66KB）、`notes\claude-hotplug-audit-20261218.md`（USB 热插拔）、`notes\claude-dock-audit2-20261218.md`（AUDIT2 F1–F14） |
-| Claude 结论摘要 | `notes\claude-pd-i2c-audit-out.txt`、`notes\claude-hotplug-audit-out.txt` |
+| 审计报告 3 份 | `notes\dock-status-20261217.md`（最新 PD/I2C 专项，66KB）、`notes\dock-usb-findings.md`（USB 热插拔）、`notes\dock-audit-20261218.md`（AUDIT2 F1–F14） |
+| 审计 结论摘要 | `notes\dock-status-20261217.md`、`notes\dock-usb-findings.md` |
 | 现状/状态 | `HANDOFF-20261218.md`、`notes\fix-kmd-dock.md`（39.x 记录，含 §18–§23） |
 | 只读采集脚本（Switch 上） | `build\check3910.ps1`、`build\look-i2c.ps1`、`build\look-events.ps1` |
 | 本机热替换脚本 | `build\hotfix5..9-20261218.ps1`（分别对应 39.12–39.16） |
@@ -148,7 +150,7 @@ DockSetTargetExternal=0; DockSelected=0; DockLinkTrained=0
 ### 5.2 39.16 实测（已验证）
 - 见 §1“39.16 最终实测”：`StartDockWaitResult=0`、`RelationsDock=1`、`QDevDescUid=1`、`RecModesTarget=1`、`IsSupExtCount=57`、`IsSupExtResult1=1`；但 **`EnumSawTarget1=0`、`EnumSawExternal=0`、`EnumPathsMax=1`、`EnumCount=10`、`EnumTarget=0`、`EnumTarget1=0xFFFFFFFF`**；`ValidateSeen/CommitSeen=0xDEAD`；`SetTimingsSeen=1`/`SetTargetSeen=1` 来自内屏 target0。
 - **`EnumSawTarget1=0` 的语义**：`enumerate_modes` 只有在 OS 传入的 VidPn 的 paths 里出现 target1（`TgGpuDockTarget` 命中）时才置 `EnumSawTarget1/EnumSawExternal`；本次 10 次 `EnumCofunc` 全是 count=1 的内屏路径，OS **从未把 target1 带进 Enum/Commit**。`IsSup` 却被 external 2-path 问了 57 次并接受——即 KMD 的 `IsSupportedVidPn` 已是 1，卡点在 OS/CCD 是否把 target1 作为可枚举/可提交目标。
-- `AlwaysConnected` 的副作用：OS 不再调 `QueryChildStatus`（`Calls=0xDEAD`）；若外部 AI 认为需要 child-status 指示来驱动枚举，则 39.16 的 AlwaysConnected 反而绕过了该触发，建议对照 39.15（Interruptible，`Calls=1/Connected=1`，同样 `EnumSawTarget1=0`）。
+- `AlwaysConnected` 的副作用：OS 不再调 `QueryChildStatus`（`Calls=0xDEAD`）；若外部审查 认为需要 child-status 指示来驱动枚举，则 39.16 的 AlwaysConnected 反而绕过了该触发，建议对照 39.15（Interruptible，`Calls=1/Connected=1`，同样 `EnumSawTarget1=0`）。
 - **`EnumSawTarget1=0` 的判读边界**：该 flag 在 `enumerate_modes` 里 `acquire_all_paths` 成功且 paths 中出现 target1 后才置 1；若 OS 以含 target1 但 `acquire_all_paths` 失败（如 >2 paths/重复 target）的 VidPn 调 `EnumCofunc`，`EnumPaths=0`、`EnumPathsMax` 不增、`EnumSawTarget1` 仍为 0，但 `EnumCount` 会 +1。39.16 只有 `EnumCount=10`/`EnumPathsMax=1`，尚不能 100% 排除“OS 调过 target1 但 Enum 早失败”。建议审计时补 `EnumFailCount`/`EnumResultLast`/`EnumCountByPaths`，或直接抓 `DxgkDdiEnumVidPnCofuncModality` 入参（pivot/target/path 数）。不过结合 `IsSupExtCount=57`、`QDevDescUid=1`、`RecModesTarget=1`、`EnumTarget=0`，更可能是 OS 未把 target1 放进 Enum。
 
 ### 5.3 建议修复路线（按成功率/成本排序）
@@ -174,7 +176,7 @@ DockSetTargetExternal=0; DockSelected=0; DockLinkTrained=0
 
 ---
 
-## 6. 需要外部 AI 回答的问题（按优先级）
+## 6. 需要外部审查 回答的问题（按优先级）
 
 ### A. 为什么 Windows 不枚举/不提交 target1（核心）
 39.15 已满足：
@@ -218,7 +220,7 @@ DockSetTargetExternal=0; DockSelected=0; DockLinkTrained=0
 - 是否应保留 SB29/v6，还是需要进一步改（如关 `PdPoll` 仅诊断、`PdReset` 默认 0、禁用 swbatt 全部 I2C1 访问）？
 
 ### E. 证据与既有结论复核
-- Claude 的 PDI2C 报告（`notes\claude-pd-i2c-audit-20261218.md`）中 S-1/S-2、H1–H5、K1–K8、S1–S5、W1、T2、hekate 判读等，哪些仍成立/需修正？
+- PD/I2C 报告（`notes\dock-status-20261217.md`）中 S-1/S-2、H1–H5、K1–K8、S1–S5、W1、T2、hekate 判读等，哪些仍成立/需修正？
 - 我们的“39.8/39.9 失败是 I2C 不是 child”结论是否可靠？39.14 的 `open_port=0xB5` 在 HPD 低时是否与旧 39.9 同因？
 - `DockHpdValue=368`、`HpdAwareness`、`QChildStatus*`、`Enum*` 的解读是否准确；有无我们漏掉的 OS 侧/固件侧因素（底座固件、UEFI、ACPI、EDID、DP alt 配置）？
 
@@ -233,7 +235,7 @@ DockSetTargetExternal=0; DockSelected=0; DockLinkTrained=0
 1. **不要**自动重启/关机/热插拔底座；实验由人手动做。
 2. **不要** `pnputil /restart-device ACPI\SWOA0201\1`（I2C）或 `ACPI\SWOA0301\0`（SB 设备）：曾卡死/丢 HPD。不要重启 `tegra210i2c` 控制器。
 3. 写卡/离线改注册表要备份；卡上 `H:` 根需管理员；`tegragpurender_v232.sys`（有 g）才是服务加载文件；诱饵 `tegrapurender_v232.sys`（无 g）不要混淆。
-4. 优先只读采集（`check3910.ps1`、`look-i2c.ps1`）；改代码/产物由 agent/构建流程做，**不要部署/不要 push**。
+4. 优先只读采集（`check3910.ps1`、`look-i2c.ps1`）；改代码/产物由维护者/构建流程做，**不要部署/不要 push**。
 5. 电池保持电量（当前 ~96–100%）；gauge 读不到时系统不会自动低电保护。
 6. 凭据/密码/Token 不入文档、不入仓库。
 7. 报告请用中文，给出证据（文件:行/现场值）、明确的 yes/no、可执行步骤；不确定的明确标注。
@@ -256,14 +258,14 @@ DockSetTargetExternal=0; DockSelected=0; DockLinkTrained=0
 - swbatt v6：`F09CC2179870C6137CA190E4101D18D4E9C87CF0B3597ACA2353DA03A9074432`（38,816 B）
 - swbatt v5（旧）：`EDD739D994D214B8...`（40,864 B）
 - 39.16 持久化 trace 名：`EnumSawTarget1/EnumSawExternal/EnumPathsMax/EnumCount/IsSupExtCount/IsSupExtResult1/ValidateSeen/ValidateResultLast/CommitSeen/SetTimingsSeen/SetTargetSeen`；配置只读 `QChildOptimistic`，trace `QChildOptActive`。
-- 最新 Claude 报告：`notes\claude-pd-i2c-audit-20261218.md`（66KB）；out：`notes\claude-pd-i2c-audit-out.txt`。
+- 最新 审计报告：`notes\dock-status-20261217.md`（66KB）；out：`notes\dock-status-20261217.md`。
 
 ---
 
 ## 9. 此前审计报告与结论（供核对，不要盲信）
-1. `notes\claude-dock-audit2-20261218.md`（AUDIT2，F1–F14）：F12 多路径、F13 死锁、F14 KmdBuild、F9.2/9.3、F1/F2/F3；T3 后 F1 多路径 SetTimings、F9、F13/F14 已陆续落地，F12 由 39.4/39.7 逐步实现；仍有“Commit 要求 target pinned / SetTimings unpinned fallback”等未做项。
-2. `notes\claude-hotplug-audit-20261218.md`：端口 1/4 是底座内置设备（LAN 等）、Error 21 只能重启、39.2 gate 常开问题、U0–U15 测试矩阵；其中 S1–S5 部分进了 SB 1.0.0.29。
-3. `notes\claude-pd-i2c-audit-20261218.md`（PD/I2C，最新）：
+1. `notes\dock-audit-20261218.md`（AUDIT2，F1–F14）：F12 多路径、F13 死锁、F14 KmdBuild、F9.2/9.3、F1/F2/F3；T3 后 F1 多路径 SetTimings、F9、F13/F14 已陆续落地，F12 由 39.4/39.7 逐步实现；仍有“Commit 要求 target pinned / SetTimings unpinned fallback”等未做项。
+2. `notes\dock-usb-findings.md`：端口 1/4 是底座内置设备（LAN 等）、Error 21 只能重启、39.2 gate 常开问题、U0–U15 测试矩阵；其中 S1–S5 部分进了 SB 1.0.0.29。
+3. `notes\dock-status-20261217.md`（PD/I2C，最新）：
    - KMD 两个死锁（F13.4、FailedEpoch）确认；39.10 已修。
    - PD/gauge/charger 同时 `0xC00000B5` = I2C1 控制器/总线层；KMD 不碰 I2C1。
    - SB28 严重问题：charger 读失败→误判底座不再供电→退 DP Alt、HPD 掉、DpUp=0；swbatt `PdRead` 直接动 I2C1；建议 SB29 + swbatt v6（已做）；**不要回滚 SB 到 27**。

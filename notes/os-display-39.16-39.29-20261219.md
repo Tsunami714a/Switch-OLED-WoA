@@ -1,7 +1,9 @@
 # 外接显示进展 39.16 → 39.29（2026-12-19）
 
-> 本文记录 Claude OSENUM 审计（`notes/claude-os-enum-audit-20261218.md`）之后，按审计结论实施并上机的 39.17–39.29。当前 C: 为 **39.29**，内屏正常；外屏**曾出图（39.26，花屏）**，但尚未稳定清晰。
-> 关联：`notes/fix-kmd-dock.md` §18–§36、`notes/claude-os-enum-audit-20261218.md`、`notes/os-display-audit-brief-20261218.md`、`host-tools/osenum/README.md`。
+> 后续状态：当前运行 39.30；外接 **1920×1080@60 Hz** 已确认（见 `notes/os-display-39.30-20261219.md`、`STATUS.md`）。本文件记录 39.16–39.29 的历史阶段。
+
+> 本文记录 OSENUM 审计（`notes/os-enum-audit-20261218.md`）之后，按审计结论实施并上机的 39.17–39.29。当前 C: 为 **39.29**，内屏正常；外屏**曾出图（39.26，花屏）**，但尚未稳定清晰。
+> 关联：`notes/fix-kmd-dock.md` §18–§36、`notes/os-enum-audit-20261218.md`、`notes/os-display-audit-brief-20261218.md`、`host-tools/osenum/README.md`。
 
 ## 0. 结论摘要
 
@@ -80,5 +82,5 @@
 
 - 源码：`src/mesa-switch-woa/tegra-x1-wddm/windows/*`、`platform/t210_dp_video.c`；SB `src/switchbattery/*`；swbatt `src/swbatt/swbatt.c`。
 - 补丁：`patches/dock-kmd-build39.*.patch`、`patches/switchbattery-1.0.0.{29,30}.patch`、`patches/swbatt-v6.patch`。
-- 审计：`notes/claude-os-enum-audit-20261218.md`（OSENUM，78 KB）、`notes/claude-pd-i2c-audit-20261218.md`、`notes/claude-hotplug-audit-20261218.md`、`notes/claude-dock-audit2-20261218.md`、`notes/os-display-audit-brief-20261218.md`。
+- 审计：`notes/os-enum-audit-20261218.md`（OSENUM，78 KB）、`notes/dock-status-20261217.md`、`notes/dock-usb-findings.md`、`notes/dock-audit-20261218.md`、`notes/os-display-audit-brief-20261218.md`。
 - 同步：2026-12-19 已提交并推送 `a686aea`、`04e1772` 到 `origin/main`（含 39.2–39.29 补丁、SB30/swbatt v6、notes、审计报告、`host-tools/osenum`）。

@@ -1,5 +1,7 @@
 # OSENUM：Windows 为何不枚举/不提交外接 target1（Switch OLED WoA，KMD 39.16，2026-12-18）
 
+> 历史英文审计原文（2026-12-18）；中文进展见 `notes/os-display-39.16-39.29-20261219.md`，当前状态见 `STATUS.md`。
+
 > 只读静态审计。依据：
 > - 审计目录 `/root/audit-os-enum-20261218/` 中的 39.16 源码：`panel.c`、`panel_vidpn.c`、`render_miniport.c`、`dock.c`、`adapter.c`、`trace_compat.c`；SB 1.0.0.29 `switchbattery.c`；swbatt v6 `swbatt.c`。
 > - 仓库 `beeb269` 中 39.x 未改动的文件：`windows/panel_scanout.c`、`allocation.c`、`query.c`、`adapter.c`，以及 `platform/t210_dp_video.c`、`t214_dc.c`。引用时标“仓库”。

@@ -1,6 +1,6 @@
 import zstandard as zstd, os, re, sys, json
 sys.stdout.reconfigure(encoding="utf-8",errors="replace")
-base=r"C:\Users\<pc-user>\.dsh\sessions\--C-Users-<pc-user>-Documents-deepseek-harness-default-workspace--"
+base=r"<session-log-dir>"
 p=os.path.join(base,"session-fa5ee749-bc6b-419e-a226-96a65953281c","session.v4.jsonl.zstd")
 with open(p,"rb") as fh:
     data=zstd.ZstdDecompressor().stream_reader(fh).read().decode("utf-8","ignore")

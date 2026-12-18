@@ -27,10 +27,10 @@
 
 ## 参考与协作
 
-- 底座根因分析由两个只读子智能体完成并与 lead 交叉核对：
+- 底座根因分析由两份独立只读审计完成并与维护者交叉核对：
   - `dock-usb`：`notes/dock-usb-findings.md`
   - `dock-display`：`notes/dock-display-findings.md`
-  - 汇总/给 Gemini 的审查报告：`notes/dock-status-for-gemini-20261217.md`
+  - 汇总/审查报告：`notes/dock-status-20261217.md`
 - 历史技术文档与报告保留原始表述；其中部分结论已被后续工作修正或推翻，请以 `STATUS.md` 和 `notes/` 的最新 findings 为准。
 
 ## 免责声明

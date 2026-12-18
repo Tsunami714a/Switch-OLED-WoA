@@ -34,7 +34,7 @@
 
 ## 3. 代码路径与行号
 
-本地 `F:\switch-woa\build\switchbatt-test\bm92_dock.h`（与 WinX 11f0045/c029710 的 `WindowsDrivers/t214/Hoag/drivers/SwitchBattery/src/bm92_dock.h` 仅 `SwDockBoardLanes(Aula)` 4 vs 2 的差异，lead 已核对）：
+本地 `F:\switch-woa\build\switchbatt-test\bm92_dock.h`（与 WinX 11f0045/c029710 的 `WindowsDrivers/t214/Hoag/drivers/SwitchBattery/src/bm92_dock.h` 仅 `SwDockBoardLanes(Aula)` 4 vs 2 的差异，维护者已核对）：
 
 - `59-74` `SwDockSend`：写 `0x60` VDM 后发 `0x1111` 命令，进入 `SwDockVdm` → `SwDockAccept` → `SwDockReply`。
 - `225-231` `SwDockQueryNintendo` 回复：`old_hub=(v[11]&2)!=0`；随后发 Led；Led 回复后 `phase=SwDockHubDelay; not_before=now+500`。
@@ -82,7 +82,7 @@ WinX `bm92_dock.h` 的 HubOn/old_hub 逻辑**与本地完全相同**，所以不
 - **不是“KMD open_port/DP link 成功后 hub 才起来”**：20:13 hub Started 时 KMD build26 没有 open_port/link（dock-display 核对）；1.0.0.19→1.0.0.20 的 HubOn 路径本身未改。
 - `USB\VID_0000&PID_0002` Problem 43 是 hub 不稳定/端口描述符失败的伴随现象；hub 恢复后再评估 U盘本身。
 
-## 5. 最小补丁方案（建议由 lead 在 USB 启动修复后合并进下一版）
+## 5. 最小补丁方案（建议由维护者在 USB 启动修复后合并进下一版）
 
 ### 5.1 主补丁：`SwDockReady` 后周期重发 HubOn（`switchbattery.c`）
 

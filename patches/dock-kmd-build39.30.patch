@@ -2884,7 +2884,7 @@ index f7d9ec0e280..172d48c8452 100644
 +    return path->Topology->pfnUpdatePathSupportInfo(path->Handle, &update);
 +}
 +
-+/* 39.17 topology classification (see Claude OSENUM audit):
++/* 39.17 topology classification (see OSENUM audit):
 + *   Internal = s0->t0 only; External = external-only (s1->t1 or valid s0->t1);
 + *   Extend = s0->t0 + s1->t1; Clone = s0->t0 + s0->t1.
 + * Clone is NOT external-only: with one source it is a clone and the external

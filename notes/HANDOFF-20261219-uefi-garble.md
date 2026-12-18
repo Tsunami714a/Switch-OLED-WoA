@@ -42,7 +42,7 @@
 - 本机构建 VM：QEMU Ubuntu 22.04（TCG，不依赖 WSL2/Hyper-V），`F:\switch-woa\build\uefi-u14\vm`；SSH `builder@127.0.0.1:2222` 密钥 `vm\vm_ed25519`，QEMU 进程运行中。
 - 构建脚本：`build\uefi-u14\vm\run-build-{debug,gcc12,detached}.sh`；`GCC5_AARCH64_PREFIX=aarch64-linux-gnu-`（GCC 11.4）；GCC 12 在 `~/gcc12/aarch64-linux-gnu-`。
 - 构建记录：`notes/uefi-u14-build-20261219.md`、`notes/uefi-garble-review-20261219.md`。
-- 给 Claude 的英文审查请求：`notes/claude-uefi-garble-review-prompt-20261219.md`（用户要求英语，且不要开子智能体）。
+- 英文审查请求：`notes/uefi-garble-review-prompt-20261219.md`（用户要求英语）。
 
 ## 下一步（按优先级）
 
@@ -54,6 +54,6 @@
 
 ## 用户偏好
 
-- 中文沟通、简洁；不要开子智能体；给 Claude 的材料用英文。
+- 中文沟通、简洁；审查材料用英文。
 - 不要自动重启 Switch/PC；不要热插拔底座；重要改动先备份。
 - 凭据不打印、不写文件。

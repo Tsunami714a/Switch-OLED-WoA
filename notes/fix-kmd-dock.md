@@ -1,7 +1,9 @@
 # KMD 底座显示批量修复（build39）
 
+> 本文件是 build39 时期的本地修复记录；外接显示最终已在 KMD 39.30 下验证（见 `notes/os-display-39.30-20261219.md`），当前状态见 `STATUS.md`。
+
 - 日期：2026-12-18
-- 任务：task-9（F1/F2/F3/F8/F9/F12/F13/F14 + 子审计 H1/H2/M1/L2/L3）
+- 任务：task-9（F1/F2/F3/F8/F9/F12/F13/F14 + 独立审计 H1/H2/M1/L2/L3）
 - 源码：`F:\switch-woa\repos\mesa-switch-woa\tegra-x1-wddm\windows\`
   - `panel_vidpn.c`（`SetTimings` 多 path、`recommend` pinned、H1/H2/M1、F14）
   - `dock.c` / `dock.h`（F9 退避、F13 Flags、L2、F14、`DesiredMode` 清理）
@@ -22,7 +24,7 @@
 
 ## 0. 结论摘要
 
-build39 一次性完成 Claude 审计 F1/F2/F3/F8/F9/F13/F14（F12 评估并明确边界）以及子审计 H1/H2/M1/L2/L3。核心变化：
+build39 一次性完成 审计 F1/F2/F3/F8/F9/F13/F14（F12 评估并明确边界）以及独立审计 H1/H2/M1/L2/L3。核心变化：
 
 1. **F1**：`SetTimingsFromVidPn` 现在接受多 path（internal→external 的「先停旧 path、再启新 path」），按 target 找 path、校验 active path、先 deactivate 全部 inactive path 再 activate 唯一 active path；每个 path 都填写 `OutputFlags`/`TargetState`/`DiagnosticInfo`；trace `SetTimingsPathCount`/`ActiveCount`/`ActiveTarget`/`DeactivateStatus`；ETW flags 高字节带 PathCount。
 2. **F2/F3**：`recommend_functional` 仅在 `RequestReason` = HOTKEY 或 USERMODE、dock 已连接且 target 有效时推荐；FIRMWARE/UNINITIALIZED/未 dock 一律返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`（保留 build37 行为）；推荐改为**先加 path、再加一个 pinned 的 preferred source/target mode**（`pfnPinMode`），不再是 unpinned 推荐；H1 状态快照与 `TgGpuDockTarget` 校验已合入。
@@ -68,7 +70,7 @@ build39 一次性完成 Claude 审计 F1/F2/F3/F8/F9/F13/F14（F12 评估并明�
 
 ### F3 — 推荐必须是 functional（pinned modes）（High）
 
-`recommend_functional` 新流程（按 Claude F3 的顺序）：
+`recommend_functional` 新流程（按 审计 F3 的顺序）：
 
 1. 取 `topology` → `pfnCreateNewPathInfo` → 填 `VidPnSourceId=0`、`VidPnTargetId=Dock.Target`、`ImportanceOrdinal=PRIMARY`、`Content=GRAPHICS`、`VidPnTargetColorBasis=SRGB`、`VidPnTargetColorCoeffDynamicRanges={8,8,8,0}`、`Scaling/Rotation=IDENTITY`、`ScalingSupport.Identity`、`RotationSupport.Identity`+`Offset0`、`CopyProtection=NOPROTECTION`、`GammaRamp.Type=D3DDDI_GAMMARAMP_DEFAULT`；**`pfnAddPath` 先加 path**（成功由 AddPath 接管，不 release；失败 release）。
 2. `add_pinned_source(api, vidpn, mask)`：
@@ -154,7 +156,7 @@ b.Version=1;b.Flags=up?3:0;b.Board=...;b.Epoch=...;b.Lanes=2;b.DpStatus=status;
 - 既有 `DockSetTarget*`/`DockLastStatus`/`DockDpUp` 等保留；`SetTimings` ETW 现在带 `PathCount` 高字节。
 - 注意：`TgGpuRecordValue` 仍是 last-writer-wins（除首次/trivial 缓存）；`KmdBuild`/`BootId` 可用于判断当前装载的镜像/是否同一次 boot，不依赖 `DriverVersion=10`。
 
-### 顺带（子审计/清理）
+### 顺带（独立审计/清理）
 
 - **H1**：`recommend` 单次 mask 快照 + `TgGpuDockTarget`；不再出现 `dock=true, mask=0` 或 target 非 dock target 的推荐。
 - **H2**：pinned 推荐（F3）落地。
@@ -175,17 +177,17 @@ b.Version=1;b.Flags=up?3:0;b.Board=...;b.Epoch=...;b.Lanes=2;b.DpStatus=status;
   - `Get-AuthenticodeSignature` = `UnknownError`（测试证书链未受信，与 build37/build38 一样）；部署前沿用现有测试签名/白名单流程。
 - Patch：`F:\switch-woa\patches\dock-kmd-build39.patch`（46,558 B；`git diff -- tegra-x1-wddm`，基于当前 HEAD `7773a4e`；包含 6 个文件：`panel_vidpn.c`、`dock.c`、`dock.h`、`panel.c`、`render_miniport.c`、`trace_compat.c`）。
 - 同步：6 个源文件 + patch 已复制到 `publish/Switch-OLED-WoA`；未 commit、未 push。
-- 本笔记：`F:\switch-woa\notes\fix-kmd-dock.md`（同时建议 lead 同步到 publish/notes）。
+- 本笔记：`F:\switch-woa\notes\fix-kmd-dock.md`（同时建议维护者同步到 publish/notes）。
 
 ---
 
 ## 3. 上机验证步骤（build39 尚未部署，未执行）
 
-> 与 Claude 审计 §5 一致；不要在未确认前写 dock 存储。
+> 与 审计 §5 一致；不要在未确认前写 dock 存储。
 
 0. **备份/回滚准备**：确认现有 `build37/v232` 或 `build38` 包、驱动存储、注册表参数可回退；记录当前 `Win32_SystemDriver` 路径与 hash。
 1. **清 stale trace**：导出 `HKLM\SYSTEM\CurrentControlSet\Services\tegragpurender\Parameters` 与 switchbattery Parameters；删除 `Dock*`、`Usbc*` 等 trace 值（保留 `DpAlt` 等配置）；不要删除配置项。
-2. **部署 build39**（由 lead/用户按既有流程执行；本任务未部署）：替换 `tegragpurender.sys`/catalog 或测试签名包，重启。
+2. **部署 build39**（由维护者/用户按既有流程执行；本任务未部署）：替换 `tegragpurender.sys`/catalog 或测试签名包，重启。
 3. **确认装载**：`KmdBuild=39`、`BootId` 为本次 boot 秒数；`tegragpurender.sys` SHA-256 应为 `05CCA2B1...`；`DriverVersion` 不再是依据。
 4. **冷启动无 dock**：
    - `DockDpFlags=0` / `DockDpUp=0` 时不应出现 `DockOpenStatus=0` 后的 DP rail/`open_port` 结果；`DockSetTarget*` 不应出现异常 target1。
@@ -230,7 +232,7 @@ b.Version=1;b.Flags=up?3:0;b.Board=...;b.Epoch=...;b.Lanes=2;b.DpStatus=status;
 
 ## 5. F12 评估：Extend / Duplicate
 
-Claude 审计 F12 的结论与本版实现边界：
+审计 F12 的结论与本版实现边界：
 
 - **当前 KMD 结构**：单 source（source 0）、单 active path（`acquire_path` 要求 `pfnGetNumPaths()==1`；`is_supported`/`enumerate_modes`/`validate_commit` 均假设单 path）；`TgGpuDockFlip` 只有一个 `Pending/Displayed`；scanout 只有一个 panel/dock head；`source_visibility` 只处理 source 0。
 - **Duplicate（镜像）**：需要一个 source 同时驱动 target0 + target1 两条 active path。需要：
@@ -260,7 +262,7 @@ tegra-x1-wddm/windows/trace_compat.c  +11      F14
 
 ---
 
-## 7. 给 lead 的下一步
+## 7. 给维护者的下一步
 
 1. 审阅 `patches/dock-kmd-build39.patch` 与 build39 hash；若认可，按既有流程部署/上机（本任务未部署、未重启）。
 2. 上机优先看：`KmdBuild=39` → `DockRecFvp`（仅 HOTKEY/USERMODE）→ `SetTimingsPathCount=2/ActiveTarget=1` → `DockSetTargetExternal=1/Target=1/Result=0` → `DockSelected=1/LinkTrained=1`。
@@ -269,7 +271,7 @@ tegra-x1-wddm/windows/trace_compat.c  +11      F14
    - 无 `DockRecFvp=1`：确认 Win+P/UserMode 是否触发；若只有 FIRMWARE/HPD，按 F2 设计走 F1/F12 路径（不要再强制 FIRMWARE 推荐）；
    - `DockSetTargetResult != 0`：看 `DockLinkFailures`/`DockLinkBackoff`/`DockPhase`，区分链路失败退避与真实未连接。
 4. F13 A/B 与 F12（Extend/Duplicate）另立任务；F9.3 锁层级如出现卡顿再处理。
-5. 把本笔记 + patch + 源码同步到 publish/repo 后由 lead 决定是否 commit/push；本子任务未 push、未部署。
+5. 把本笔记 + patch + 源码同步到 publish/repo 后由维护者决定是否 commit/push；本子任务未 push、未部署。
 
 ---
 
@@ -282,7 +284,7 @@ tegra-x1-wddm/windows/trace_compat.c  +11      F14
 
 ## 9. build39.1：实机反馈后的修复（task-14，2026-12-18）
 
-### 9.1 build39 实机结果（lead 提供）
+### 9.1 build39 实机结果（维护者提供）
 
 带底座（灯常亮），KMD `05CCA2B1`（build39）已加载：
 
@@ -354,14 +356,14 @@ tegra-x1-wddm/windows/trace_compat.c  +11      F14
 
 **结论**：
 
-1. `DockHpd=1` 只说明 KMD 读到了 AUX HPD 并完成 EDID/discover；**HPD 本身不会让 dxgkrnl 调用 `RecommendFunctionalVidPn`**。build38/39 的“HPD 会调用 recommend”前提不成立（Claude 审计 F2/F7 已指出）。
+1. `DockHpd=1` 只说明 KMD 读到了 AUX HPD 并完成 EDID/discover；**HPD 本身不会让 dxgkrnl 调用 `RecommendFunctionalVidPn`**。build38/39 的“HPD 会调用 recommend”前提不成立（审计 F2/F7 已指出）。
 2. 因此 `DockRecFvp` 不出现、`SetTimingsPathCount=1`、`DockSetTargetTarget=0` 的组合，与“**没有 Win+P / 用户模式切换**”一致：OS 沿用 build 继承的内屏拓扑，只对 target0 做 SetTimings/SetTarget（`DockSetTargetActive=1` 即 panel target0），完全没有进入 target1 的 VIDPN 切换。
 3. **F2 严格限制**：`recommend_functional` 只在 HOTKEY/USERMODE + docked + Dc.owned 时推荐；FIRMWARE/UNINITIALIZED/undocked 返回 `STATUS_GRAPHICS_NO_RECOMMENDED_FUNCTIONAL_VIDPN`。这是刻意保留 build37 的启动/恢复行为，不是“遗漏调用”；如果 OS 在 HPD 后不调用 recommend，再放宽 FIRMWARE 也不会产生调用。
 4. **另一个可修复的隐患（已修）**：build39 的 `render_miniport` 只在 `TgGpuDockStart` 首次返回成功时把 `*children=2`；若首次 Start 失败（例如早期 `Dc.owned`/callback 未就绪），`*children=1`、`Dock.Reported=FALSE`，而 `adapter_reset` 之后重试成功时 OS 已查询过 child relations，target1 可能从未被告知，`NotifyReady` 不置位，`notify` 永远提前返回 → `DockHpd=1` 但 OS 不知道 target1。build39.1 修正：
    - `render_miniport`：只要 `Resources.DockAvailable`，无论首次 `TgGpuDockStart` 返回什么，都设 `Dock.Target=Boot.TargetId==0?1:0`、`Dock.Reported=TRUE`、`*children=2`（`adapter_reset` 之后可重试线程）；`DockChildren` trace。
    - `notify`：不再仅因 `NotifyReady=0` 就 return；`Reported && Panel.ChildReported` 时也允许尝试 `notify_child`，失败则下一轮 poll 重试；`DockNotifyAttempt`/`DockNotifyReady` trace（`DockNotifyChildStatus`/`DockNotified`/`ChildIndicated` 已有）。
    - `TgGpuDockTarget`/`QueryChildStatus`/`query_children` 因此从开机起即包含 target1；target1 在 dock 未连接时报告 disconnected，连接后由 `notify_child` 报告 connected。
-5. **仍然需要一次用户/OS 切换动作**：按上述文档，HPD 不调用 recommend；要进入 target1，需要 **Win+P → “仅第二屏幕”**（触发 HOTKEY → `RecommendFunctionalVidPn`）或用户显示设置（USERMODE → 触发）。本版没有自动隐藏内屏/自动从 target0 切 target1（那会在缺乏上机验证时带来黑屏风险）；如果 lead 要“插底座自动切外屏”，需要另立设计（例如 docked+HPD 时提前报告内屏 disconnected 并拒绝 target0 active），并先评估黑屏/回退风险。
+5. **仍然需要一次用户/OS 切换动作**：按上述文档，HPD 不调用 recommend；要进入 target1，需要 **Win+P → “仅第二屏幕”**（触发 HOTKEY → `RecommendFunctionalVidPn`）或用户显示设置（USERMODE → 触发）。本版没有自动隐藏内屏/自动从 target0 切 target1（那会在缺乏上机验证时带来黑屏风险）；如果维护者要“插底座自动切外屏”，需要另立设计（例如 docked+HPD 时提前报告内屏 disconnected 并拒绝 target0 active），并先评估黑屏/回退风险。
 6. 下一次带底座验证的判据：
    - 先确认 `KmdBuild=391`、`BootId` 非空；`DockHpdGate=1`、`DockFlagsGate=1`、`DockHpdProbed=1`、`DockHpd=1`；
    - `DockChildren=2`；`QChildRelations` 字节数应含 2 个 child；`DockNotifyAttempt=1`、`DockNotifyReady`、`DockNotifyChildStatus=0`、`DockNotified=1`、`ChildIndicated` 应有 target1 connected；
@@ -503,7 +505,7 @@ build39.2：
 
 ### 11.2 39.2 现场与“为什么 reset 没跑”的静态核对
 
-**现场（lead 提供 + 本会话只读 SSH 复核）**：
+**现场（维护者提供 + 本会话只读 SSH 复核）**：
 
 - boot `2026-12-18 04:42:56`；`v232.sys` = 429,472 B / `CD054194…`（39.2）；`Page`/module 显示 v232 Running、base=0xfffff8032ae50000、size=466944；完整 boot（HiberbootEnabled=0、无 hiberfil、无 41/42/107）。
 - 预建的 `KmdBuild/BootId/DockChildren/DockAvailable/DockStartStatus/DockHpdGate/DockHpdProbed/DockFlagsGate/DockNotifyAttempt/DockNotifyReady/DockStatusInvalidHpdPoll` 全 **0**；`commit_vidpn=0xDEAD`（旧）；`KmdBuild` 未变 393/392。
@@ -727,7 +729,7 @@ set_timings_impl()                          F1 多 path 保持；fill_timing_res
 - `IsSupVidPnPaths=2`、`IsSupVidPnTargets=256`（Target0=0、Target1=1）、`Rot0=1/Rot1=254`、`Scale0=1/Scale1=254`，但 **`IsSupVidPnResult=0`**。
 - `EnumPaths=1`、`EnumTarget=0`、`EnumTarget1=0xFFFFFFFF`、`EnumResult=0`：OS 只枚举到内屏（source0→target0）。
 - `SetDisplayConfig(external)` 不提交：`commit_vidpn=0xDEAD`、`SetTimingsPathCount=1`、`DockSelected=0/LinkTrained=0/LinkStep=0xDEAD`；GPU 已起（Display OK、BootGpuMeasuredKhz=729600、DockDpUp=1、DockModes=3、DockEdidResult=0）。
-- **根因（与 lead 判断一致）**：Windows external-only/second-screen 形态可以是 **external path = source1→target1**（internal path 是 source0→target0，inactive/保留）。39.4 的 `supported_path()` 要求 `VidPnSourceId==0`，且 `is_supported` 首轮 `if (path->VidPnSourceId != 0 ...) supported=FALSE`，因此 **source1 的 external path 被直接拒** → `IsSupVidPnResult=0` → OS 只枚举/保留内屏；`EnumPaths=1` 是结果而不是原因。`Rot1/Scale1=254` 是 UNPINNED（允许），不是拒绝原因。
+- **根因（与维护者判断一致）**：Windows external-only/second-screen 形态可以是 **external path = source1→target1**（internal path 是 source0→target0，inactive/保留）。39.4 的 `supported_path()` 要求 `VidPnSourceId==0`，且 `is_supported` 首轮 `if (path->VidPnSourceId != 0 ...) supported=FALSE`，因此 **source1 的 external path 被直接拒** → `IsSupVidPnResult=0` → OS 只枚举/保留内屏；`EnumPaths=1` 是结果而不是原因。`Rot1/Scale1=254` 是 UNPINNED（允许），不是拒绝原因。
 
 ### 13.2 build39.5 产物
 
@@ -1621,7 +1623,7 @@ set_timings_impl()                          F1 多 path 保持；fill_timing_res
 
 ## 24. build39.17：2 sources + 拒绝 Clone + external-only s1→t1 + B1/B2/B15（2026-12-18 17:5x）
 
-### 24.1 Claude OSENUM 审计结论（`notes/claude-os-enum-audit-20261218.md`）
+### 24.1 OSENUM 审计结论（`notes/os-enum-audit-20261218.md`）
 
 - OS **从未尝试激活 target1**：10 次 Enum 只有 t0；57 次带 t1 的 IsSup 是探测（`IsSupExtTgtPinned=0`），之后无 t1 Enum/SetTimings；KMD validate/commit/SetTimings 没被 t1 走到。
 - **只有 1 个 source**：`render_miniport.c:199` 设 `*sources=*children=1`，OS 只有 s0；2-path `{s0→t0, s0→t1}` 是 **Clone**，不是 external-only；KMD 对 Clone 回“支持”是错的（s0 钉 720×1280 竖屏，DC B 只能横屏）。
@@ -1709,8 +1711,8 @@ set_timings_impl()                          F1 多 path 保持；fill_timing_res
 ### 24.5 边界/未做
 
 - **Extend 未实现**：`s0→t0 + s1→t1` 被拒绝（Reason=11）；硬件/SetTimings 仅 1 active；先保证 external-only（s1→t1）与 B15 回切。真 Extend 需双 active 输出，本版不做。
-- **source1 外屏**：按任务书实现；Claude 报告曾建议不要 source1（等 C.1 证据），但本版按 lead 要求给出 s1→t1 并拒绝 Clone；`s0→t1` 单路径仅在 source0 为 Unpinned/dock 模式时接受。
-- **B1 残留**：SB 的 DpUp 在 PD 退避期间可能粘滞（Claude B8，SB 侧修）；B1 去掉了 KMD 自证，但外部 DpUp 仍可能短暂偏真；HPD/EDID 可纠正。
+- **source1 外屏**：按任务书实现；审计报告曾建议不要 source1（等 C.1 证据），但本版按维护者要求给出 s1→t1 并拒绝 Clone；`s0→t1` 单路径仅在 source0 为 Unpinned/dock 模式时接受。
+- **B1 残留**：SB 的 DpUp 在 PD 退避期间可能粘滞（审计 B8，SB 侧修）；B1 去掉了 KMD 自证，但外部 DpUp 仍可能短暂偏真；HPD/EDID 可纠正。
 - 39.8 `Notified`/`discover`/`notify` 两次未引入；39.7 Commit target pinned/SetTimings fallback、shared source0 尺寸、boot 90、F9.3、`fill_timing_result` 前半段、自动切外屏、switchbattery/USB/I2C 均未改（SB 1.0.0.29/swbatt v6 不在本产物内）。
 - 39.17 未上机；以上为源码/编译验证与预期；**canary=3917，boot 前删除/预建 `KmdCanary*`**。
 
@@ -1805,7 +1807,7 @@ set_timings_impl()                          F1 多 path 保持；fill_timing_res
 
 - 显示器断电重启后 V3 成功：`SetDisplayConfig variant=3 flags=0x4A0 rc=0`；`ActiveTarget=1`、`ActiveSource=1`、`DockSetTargetExternal=1`、`DockSetTargetSource=1`、`DockSetTargetMode=1`、`Result=0`、`DockSelected=1`、`LinkTrained=1`、`B15Target0=0`；`DockLinkFailures=2` 是显示器黑屏/链路状态导致的旧失败，重启后恢复。
 - **但**：`VisSource=0`、`VisVisible=0`、**`VisApplied=1`**、`VisSource0=0`、**`VisSource1=0`**、`DockActiveSource=1`、**`DockSourceVisible=0`、`PanelSourceVisible=0`**、`FlipCalls=0xDEAD`、`FlipReject=0xDEAD`；TV 黑。
-- 根因（与 lead 判断一致）：
+- 根因（与维护者判断一致）：
   - 39.18 `TgGpuDockSetVisibility` **不管 source 是否 active 都写 `VisSource0/VisSource1`**；内屏 active 时 OS 发的 `source1=FALSE` 被存成 `VisSource1=0`；切到 external s1 后 OS 没再发 source1 TRUE。
   - `TgGpuDockSetTarget` external 分支只把 `Panel.SourceVisible=(source==1?VisSource1:VisSource0)`，直接变成 0；`flip_action` 用 `source_visible=VisSource1` → 0；DWM 看 source1 invisible，可能不 present（`DockFlipCalls=0xDEAD`）。
   - 内屏 active 时 OS 也发过 `source0=FALSE`（`VisSource0=0`）；切回内屏时同样会黑。
