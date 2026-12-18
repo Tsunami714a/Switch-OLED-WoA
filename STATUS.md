@@ -11,14 +11,14 @@
 
 ## 0.1 现在是否可以正常运行
 
-**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源、息屏正常；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**风扇仍 100% 满转**。最新 KMD38 / switchbattery 1.0.0.25 为 pending、**未验证**。
+**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR 已稳定，电池图标、电源、息屏正常（switchbattery **1.0.0.30** + swbatt **v6**）；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**风扇仍 100% 满转**。最新 KMD **39.29** 已在机（外屏仍在调试）；详见 `notes/os-display-39.16-39.29-20261219.md`。
 
 > **2026-12-18 更新**：系统精简后，开机 CPU 从 **100% → 12%**、频率 998 → **1786 MHz**、`System` 内核线程 94–132% → **2%**，`MsMpEng`/Windows Update 不再启动；触摸键盘保留，SSH/WiFi/KMD/switchbattery/swbatt 正常。详见 `reports/slim-performance-20261218.md` 与第 5 节。
 
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
-| 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery 1.0.0.23；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
+| 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.30** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
 | 底座 HDMI 外接显示 | ❌ 还不行 | DP/EDID 已通；OS 不激活 dock target1；build38 待验证 |
 | 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | HubOn 只发一次；1.0.0.25 待验证 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
