@@ -924,12 +924,15 @@ static NTSTATUS validate_commit(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
  * topology. Returns attached=false when that target has no path. */
 static NTSTATUS validate_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vidpn,
     D3DDDI_VIDEO_PRESENT_TARGET_ID target, bool inherited, bool *attached,
-    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation, ULONG *mode_id)
+    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION *rotation, ULONG *mode_id,
+    D3DDDI_VIDEO_PRESENT_SOURCE_ID *source_id)
 {
     PANEL_PATH path = {0};
     BOOLEAN found = FALSE;
     *attached = false;
     *mode_id = 0;
+    if (source_id)
+        *source_id = 0;
     *rotation = D3DKMDT_VPPR_IDENTITY;
     if (!adapter)
         return STATUS_INVALID_PARAMETER;
@@ -939,6 +942,8 @@ static NTSTATUS validate_target_path(TG_GPU_ADAPTER *adapter, D3DKMDT_HVIDPN vid
     if (!found)
         return STATUS_SUCCESS;
     *attached = true;
+    if (source_id)
+        *source_id = path.Path->VidPnSourceId;
     const BOOLEAN external = TgGpuDockTarget(adapter, target);
     if (!supported_path(adapter, path.Path)) {
         status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
@@ -1146,7 +1151,7 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
         DXGK_SET_TIMING_PATH_INFO *p = &args->pSetTimingPathInfo[i];
         if (p->Input.Active)
             continue;
-        status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, 0, FALSE, TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u);
+        status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, 0, FALSE, 0);
         TgGpuRecordValue("SetTimingsDeactivateStatus", (long)status);
     }
     if (NT_SUCCESS(status) && active_count) {
@@ -1162,14 +1167,16 @@ static NTSTATUS set_timings_impl(HANDLE context, DXGKARG_SETTIMINGSFROMVIDPN *ar
             bool attached = false;
             ULONG mode = 0;
             D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rotation = adapter->Panel.PathRotation;
+            D3DDDI_VIDEO_PRESENT_SOURCE_ID source = 0;
             status = validate_target_path(adapter, args->hFunctionalVidPn, p->VidPnTargetId,
-                p->Input.PreserveInherited != 0, &attached, &rotation, &mode);
+                p->Input.PreserveInherited != 0, &attached, &rotation, &mode, &source);
             if (NT_SUCCESS(status) && !attached && !p->Input.PreserveInherited)
                 status = STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY;
             if (NT_SUCCESS(status) && !attached && TgGpuDockTarget(adapter, p->VidPnTargetId))
                 status = STATUS_NOT_SUPPORTED;
             if (NT_SUCCESS(status)) {
-                status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, mode, TRUE, TgGpuDockTarget(adapter,p->VidPnTargetId)?1u:0u);
+                TgGpuRecordValue("SetTimingsActiveSource", (long)source);
+                status = TgGpuDockSetTarget(adapter, p->VidPnTargetId, mode, TRUE, (ULONG)source);
                 if (NT_SUCCESS(status) && attached)
                     adapter->Panel.PathRotation = rotation;
             }

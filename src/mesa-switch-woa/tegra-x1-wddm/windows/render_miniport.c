@@ -1,4 +1,4 @@
-﻿/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT */
 #include "adapter.h"
 #include "allocation.h"
 #include "query.h"
@@ -133,7 +133,7 @@ static NTSTATUS start_device(PVOID context,DXGK_START_INFO *start,
     /* K4: stamp 0xDEAD sentinels + KmdBuild/BootId before any DDI or dock
      * write. This is the first StartDevice action (AUDIT2 K4). */
     TgGpuResetTripwires();
-    TgGpuRecordValue("KmdCanaryStartDevice",3922);
+    TgGpuRecordValue("KmdCanaryStartDevice",3930);
     TgGpuDockTraceReset(a);
     TgGpuRecordStartup(a,TgGpuStartupEntering,STATUS_PENDING);
 #ifdef TG_GPU_PAGING_DIAGNOSTICS
@@ -244,11 +244,12 @@ static NTSTATUS set_power(PVOID context,ULONG uid,DEVICE_POWER_STATE state,POWER
         TgGpuRecordValue("DockPowerState",(long)state);
         if(state!=PowerDeviceD0) {
             if(InterlockedCompareExchange(&a->Dock.Selected,0,0))
-                (VOID)TgGpuDockSetTarget(a,uid,0,FALSE,uid);
+                (VOID)TgGpuDockSetTarget(a,uid,0,FALSE,0);
             return STATUS_SUCCESS;
         }
         if(InterlockedCompareExchange(&a->Dock.Selected,0,0)&&a->Dock.DesiredMode&&TgGpuDockConnected(a))
-            return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,TRUE,uid);
+            return TgGpuDockSetTarget(a,uid,a->Dock.DesiredMode,TRUE,
+                a->Dock.DesiredSource);
         TgGpuRecordValue("DockPowerD0Skip",1);
         return STATUS_SUCCESS;
     }

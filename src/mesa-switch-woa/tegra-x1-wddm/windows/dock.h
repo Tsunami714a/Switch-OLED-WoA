@@ -69,6 +69,25 @@ typedef struct _TG_GPU_DOCK {
     LONG PresentSource0Calls,PresentSource1Calls,PresentExternalCalls;
     LONG DockLinkStage,DockFailDesiredMode,DockFailActiveMode,DockFailPublished;
     LONG DockFailSelected,DockFailTrained,DockFailHpd,DockFailEdid;
+    /* 39.30 diagnostics: distinguish "OS never flipped" from "flip rejected",
+     * and identify the exact SetTarget bring-up step. */
+    LONG DockFailStep,DockFailLinkErr,DockFailAuxErr,DockFailPhase,DockFailCrMask;
+    LONG DockFailSinkPower,DockFailRate,DockFailLanes,DockFailHpdReal;
+    LONG PreSelected,PrePublished,PreTrained,PreActiveMode;
+    LONG PollFailLinkErr,PollFailAuxErr,PollLinkFails;
+    LONG DockRetrainCount,DockRetrainFails,DockWarmRetry;
+    LONG PubNotifyVBlank,PubNotifyMpo,DockHpdLowMs;
+    LONG RetrainKeepValid;
+    LONG ExtMpoCalls,ExtMpoStage,ExtMpoStatus,ExtMpoFirstStage,ExtMpoFirstStatus,ExtMpoRejects;
+    LONG ExtMpoW,ExtMpoH,ExtMpoPitch,ExtMpoRot;
+    LONG ExtPrimCalls,ExtPrimModeChange,ExtPrimHasAlloc,ExtPrimStage,ExtPrimStatus;
+    LONG VsyncMpo2Count,VsyncCrtcCount,VsyncPidLast;
+    LONG PanelPendingPidAtPark,PanelDisplayedPidAtPark;
+    LONG PresentFlipPassExt;
+    LONG DockDpcd005,DockSinkCount,DockDfp0;
+    LONG DispPix0,DispNz,MpoPix0,MpoNz,PendPix0,PendNz;
+    LONG RegFetch,Reg40,Reg41,RegVblank,RegSor16;
+    LONG DockEvt[8],DockEvtIdx;
     LONG DockKeepFrame,DockKeepFrameResult,DockLinkPollFailures;
     LONG PresentFlipDeferred,PresentCopyDone,PresentFlipPending,PresentFlipPitch,PresentFlipTries;
     LONG PresentCopyDoneTrace,PresentFlipDeferredTrace;
@@ -92,12 +111,15 @@ typedef struct _TG_GPU_DOCK {
     ULONG DpStatus,DpEpoch;
     ULONGLONG DpTime,DpRetryTime;
     UCHAR SinkPower;
-    ULONG Target,ModeMask,EdidBytes,ActiveMode,DesiredMode,ProviderQueryFailures;
+    ULONG Target,ModeMask,EdidBytes,ActiveMode,DesiredMode,DesiredSource,ProviderQueryFailures;
     ULONG LinkFailures;
     ULONGLONG LinkRetryAfter;
+    ULONGLONG RetrainAfter;
+    ULONGLONG HpdLowSince;
     LONG TraceCache[64];
     UCHAR Edid[TG_DOCK_EDID_BYTES];
     TG_DOCK_FLIP Pending,Displayed;
+    TG_DOCK_FLIP RetrainKeep;
     struct tg_dock_clock Clock;
     struct tg_dpaux Aux;
     struct tg_sor Sor;

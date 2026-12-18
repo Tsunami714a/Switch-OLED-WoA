@@ -316,6 +316,23 @@ void TgGpuResetTripwires(void)
         "DockRetireStatus", "DockRetireFails",
         "DockDpCbCount", "DockDpCbLastUp", "DockDpCbAgeMs",
         "DockGate", "DockHpdLatched",
+        "PresentFlipPassExt", "ExtMpoCalls", "ExtMpoStage", "ExtMpoStatus",
+        "ExtMpoFirstStage", "ExtMpoFirstStatus", "ExtMpoRejects",
+        "ExtMpoW", "ExtMpoH", "ExtMpoPitch", "ExtMpoRot",
+        "ExtPrimCalls", "ExtPrimModeChange", "ExtPrimHasAlloc", "ExtPrimStage", "ExtPrimStatus",
+        "VsyncMpo2Count", "VsyncCrtcCount", "VsyncPidLast",
+        "PanelPendingPidAtPark", "PanelDisplayedPidAtPark",
+        "PreSelected", "PrePublished", "PreTrained", "PreActiveMode",
+        "DockFailStep", "DockFailLinkErr", "DockFailAuxErr", "DockFailPhase",
+        "DockFailCrMask", "DockFailSinkPower", "DockFailRate", "DockFailLanes", "DockFailHpdReal",
+        "PollFailLinkErr", "PollFailAuxErr", "PollLinkFails",
+        "DockRetrainCount", "DockRetrainFails", "DockWarmRetry",
+        "PubNotifyVBlank", "PubNotifyMpo", "DockHpdLowMs", "RetrainKeepValid",
+        "DockDpcd005", "DockSinkCount", "DockDfp0",
+        "DispPix0", "DispNz", "MpoPix0", "MpoNz", "PendPix0", "PendNz",
+        "RegFetch", "Reg40", "Reg41", "RegVblank", "RegSor16",
+        "DockEvt0", "DockEvt1", "DockEvt2", "DockEvt3",
+        "DockEvt4", "DockEvt5", "DockEvt6", "DockEvt7", "DockEvtIdx",
     };
     ULONG i;
     /* Bypass the first-occurrence cache on purpose: these names are distinct
@@ -323,11 +340,11 @@ void TgGpuResetTripwires(void)
     for (i = 0; i < RTL_NUMBER_OF(names); i++)
         write_named_raw(names[i], TG_TRIPWIRE_UNSET);
     /* F14: identify the image and this boot without relying on DriverVersion. */
-    write_named_raw("KmdBuild", 3929);
+    write_named_raw("KmdBuild", 3930);
     write_named_raw("BootId", (long)(KeQueryInterruptTime() / 10000000ULL));
     /* Canary: proves the reset path itself ran this boot. Canary names are
      * deliberately not in names[] so the per-site canaries survive reset. */
-    write_named_raw("KmdCanaryReset", 3929);
+    write_named_raw("KmdCanaryReset", 3930);
 }
 
 /* Submission and present paths run this on their first transaction, possibly
@@ -347,7 +364,7 @@ BOOLEAN TgGpuQueryChildOptimistic(void)
 {
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return FALSE;
-    ULONG v = 2; /* 39.28 default B: Present Flip directly flips; A only cfg==1 */
+    ULONG v = 0; /* 39.30: not-present defaults to strict; overwritten by config */
     static WCHAR key_path[] =
         L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\tegragpurender\\Parameters";
     static WCHAR value_name_text[] = L"QChildOptimistic";
