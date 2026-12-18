@@ -8,6 +8,7 @@
 - 包：`build-essential`、`gcc-aarch64-linux-gnu`、`acpica-tools`、`uuid-dev`、`nasm`、`bison`、`flex`、`libssl-dev`、`python3`
 - 源码：EDK2 `edk2-stable202102`（full tree with submodules）+ `NintendoSwitchPkg`（本地工作树）
 - 工具链：`GCC5_AARCH64_PREFIX=aarch64-linux-gnu-`（Ubuntu 22.04 为 GCC 11.4）
+- **WORKSPACE 路径长度**：必须与 v4 一致为 20 字符（当前用 `/home/builder/edk2xx`）。若使用更长的 `/home/builder/build/edk2`（24 字符），内嵌路径字符串会让 DxeCore 增加 4 KiB、SEC 增加 96 B、FV 布局变化，UEFI 会在 `SimpleFbDxe` 之前卡死（内屏只出现 5 个 EarlyMark 绿块）。详见 `notes/uefi-build-path-hang-20261219.md`。
 
 ## 脚本
 
@@ -35,4 +36,5 @@ python3 shim/build.py chain TEGRA210_EFI.fd --clean --delay-ms 10000 -o bl33.bin
 - `notes/uefi-u14-build-20261219.md`
 - `notes/uefi-garble-review-20261219.md`
 - `notes/HANDOFF-20261219-uefi-garble.md`
-- 当前问题：内屏 UEFI 初始化花屏；旧 v4（`023E1015…`）正常；详见 handoff。
+- `notes/uefi-build-path-hang-20261219.md`（根因与修复）
+- 当前状态：内屏 UEFI 初始化卡死已修复（构建路径长度）；当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常。旧 v4 `023E1015…` / pathmatch no-U14 `B336E9CE…` 均备份。
