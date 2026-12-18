@@ -13,6 +13,10 @@
 | `stdvga-win-for-qemu` | WDDM `RecommendFunctionalVidPn` / HPD 后推荐 functional VidPn 的参考实现 | `aliyun/stdvga-win-for-qemu`（仅作语义参考，未直接拷贝代码） |
 | Microsoft WDK | `d3dkmddi.h`、KMDF/SPB/Battery 头文件与库（构建依赖，不随本仓库分发） | Windows Kits 10.0.26100 / KMDF 1.15 |
 
+## 特别鸣谢
+
+- 特别感谢 **ruje0504-2**（[mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者）开放 GM20B WDDM KMD、`tgd3d` 与 Mesa NVK Vulkan 相关工作；本项目的 GPU 驱动和底座显示工作建立在其成果之上。
+
 ## 许可证
 
 - **Mesa 部分**（KMD 源码及 diff 的基础）按 Mesa 的 MIT 许可证；`tegra-x1-wddm/LICENSE.md` 同时说明驱动 core/WDDM 按每文件 SPDX，T214 power 与 KMDF probe 为 GPL-2.0-only，KMDF shim/SwitchFan 为 GPL-2.0。

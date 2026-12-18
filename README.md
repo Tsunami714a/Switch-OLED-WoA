@@ -10,6 +10,10 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > 已发布到 GitHub：https://github.com/Tsunami714a/Switch-OLED-WoA ；所有敏感信息已脱敏，详见 `REDACTION.md`。
 
+## 特别鸣谢
+
+特别感谢 **ruje0504-2** —— [mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者。该项目的 GM20B WDDM 内核驱动、`tgd3d` 用户态驱动和 Mesa NVK Vulkan 移植为在 Switch 上运行 Windows 11 ARM64 提供了关键的 GPU 驱动基础；本仓库的 GPU、DWM 与底座显示工作都建立在这份开源成果之上。感谢作者的开放分享。
+
 ---
 
 ## 1. 当前状态（2026-12-19 更新）
