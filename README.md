@@ -1,3 +1,5 @@
+> **维护声明**：本仓库由作者持续维护；但受个人精力限制，未来某一天可能会无限期停止维护，敬请见谅。
+
 > **你在找 Switch Lite 的适配项目吗？请看这里：**
 > [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)
 
