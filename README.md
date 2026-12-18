@@ -8,9 +8,18 @@
 
 # Switch OLED WoA
 
-Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 的驱动移植与底座（Dock）bring-up 工作记录。
+Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 的整机驱动移植与掌机/底座双模式日用基线工作记录。
 
 > 已发布到 GitHub：https://github.com/Tsunami714a/Switch-OLED-WoA ；所有敏感信息已脱敏，详见 `REDACTION.md`。
+
+## 项目目标
+
+本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：
+
+- **掌机模式**：开机进入桌面、GPU/TDR 稳定、内屏与触摸、60 FPS 桌面、电量/充电、WiFi/SSH、按键/手柄、风扇温控、直插 USB-C OTG 等日常能力。当前主要缺口：风扇仍是 100%、Joy-Con 滑轨驱动未部署、直插 OTG 未通、睡眠/待机策略待完善。
+- **底座模式**：HDMI 视频输出、底座 USB hub/有线网络/键鼠、充电、自动切屏、稳定运行与底座热插拔。当前已完成 1920×1080@60Hz 视频输出；主要缺口：USB hub 仍未枚举、自动切 1080p 的冷启动复测未做、底座热插拔不支持、风扇温控未接；新 HDMI 显示器整屏蓝是独立问题。
+
+具体进度和证据见 `STATUS.md` 及 `notes/`。
 
 ## 特别鸣谢
 
