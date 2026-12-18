@@ -15,7 +15,7 @@
 
 ## 特别鸣谢
 
-- 特别感谢 **ruje0504-2**（[mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者）开放 GM20B WDDM KMD、`tgd3d` 与 Mesa NVK 的初始源码，为本项目提供了起点。**当前本仓库运行的 GPU 驱动栈（含 WDDM/TDR 修复、60 FPS 桌面、ARM64 UMD 与底座显示）由本项目自行移植、修复和构建**；上游并未提供可直接用于本 OLED 的现成成果。
+- 特别感谢 **ruje0504-2**（[mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者）开放 GM20B WDDM KMD、`tgd3d` 与 Mesa NVK。**WDDM KMD 主体与上游 WDDM 2.6/TDR 工作来自该项目**；本项目在其基础上完成 OLED 适配与移植、四类 WDDM 查询问题反馈、部分 WDDM/TDR 问题定位与修复、dock/DP/MPO 本地集成、ARM64 UMD 构建、60 FPS 桌面与底座显示等本地工作。
 
 ## 许可证
 
