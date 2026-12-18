@@ -2,7 +2,15 @@
 
 日期：2026-12-19。依据：`notes/claude-hotplug-audit-20261218.md` §7、§9.4、U14；当前 USB 现场（根端口 5 的 hub 在 `GET_DESCRIPTOR` 失败、`VID_0000&PID_0002` Problem 43）。
 
-**状态：仅生成 diff，未编译、未部署、未刷 UEFI。** 需要审查、构建、备份原 UEFI 后再决定。
+**状态：已在本地改过的 UEFI 源码上应用并生成 diff，未编译、未部署、未刷 UEFI。** 需要审查、构建、备份原 UEFI 后再决定。
+
+## 当前 UEFI 与源码定位（2026-12-19）
+
+- 当前使用的镜像：**`F:\switch-woa\build\ucefi\NintendoSwitch-rail-acpi.fd`**，917,504 B，SHA-256 `7BBEB50FFB996457488F39201F24377F27BDF006D29699CA7401E69FE19D3580`（12/18 03:27）。含 `ClockManagement` 的 UART-B/C enable + `Dsdt.asl` 的 `UAR2` 可见 / `UAR3`+`SWOA0E01`+`SPWR`；`NintendoSwitch.fd`（`C165AD6C…`）是仅 UART 的中间版，`TEGRA210_EFI-baseline.fd`（`98A1E6CD…`）是未加 rail 的基线。
+- **本地改过的源码**：WSL 磁盘 `F:\switch-woa\wsl\Ubuntu2204\ext4.vhdx` 里的 `/root/uefi-work/edk2/NintendoSwitchPkg`（167 个文件；`FwReleaseInfo` 为 `09c3ade4` / `12/05/2026`）。本机 WSL2 的 HCS 服务不可用（`HCS_E_SERVICE_NOT_AVAILABLE`），不能直接 `wsl -d`；已用 7-Zip 从 vhdx 解到：
+  `F:\switch-woa\build\uefi-u14\local-edk2\root\uefi-work\edk2\NintendoSwitchPkg`
+- 在该本地源码上再应用 `build/ucefi/rail-uefi-valid.diff`（ClockManagement）和 `rail-valid.diff`（Dsdt，`patch -F 5` 成功），得到与当前 rail-acpi 对应的源码；然后应用本 U14 改动。
+- 当前 UEFI 的构建树记录在 VPS `/root/swrail-build/edk2/NintendoSwitchPkg`（见 `notes/fix-rail-build.md`）；本地源码 + rail 补丁与之对应。**U14 尚未同步回 VPS，也尚未构建。**
 
 ## 改动（`Drivers/SdMmcDxe/SdMmc.c` 的 `XuPads()`）
 
@@ -10,7 +18,7 @@
 2. `USB2_OTG_PAD0_CTL1 0x7009F08C`：mask 加 `3U`，把 **PD_DISC_OVRD / PD_CHRP_OVRD（bits1:0）** 清为 Linux host 值 0。
 3. `USB2_BIAS_PAD_CTL0 0x7009F284`：HS_SQUELCH 从 fuse `[31:29]` 改为 **2**（mainline T210 常量）；DISCON 仍为 7，待 U7 Linux golden dump 再定。
 
-对应 diff：`patches/uefi-xupads-u14-20261219.patch`（基于 `windows-switch/patches/nintendoswitchpkg-zzzzzzzzzzzzzzzzzzzzzzusb-win11only.patch` 中的 `XuPads` 块；行号按审计 1760–1802 估计，应用时允许 offset）。
+对应 diff：`patches/uefi-xupads-u14-20261219.patch`（现在是对**本地改过的源码**应用后的精确 diff，hunk 为 `@@ -1771,14 +1771,17 @@`；已用 `patch --dry-run` 验证可干净应用）。
 
 ## 依据
 
