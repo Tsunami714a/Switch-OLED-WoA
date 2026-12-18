@@ -16,7 +16,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 特别感谢 **ruje0504-2** —— [mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者。该项目的 GM20B WDDM KMD、`tgd3d` 和 Mesa NVK 是本项目在 Switch OLED 上进行 Windows 11 ARM64 GPU 工作的上游起点与部分基础工作；**当前 39.30 KMD 已由本项目高度重构，UMD 经过 ARM64 重建与关键兼容修复**。
 
-当时拿到的 GPU 部分只是一个有一定基础但远不完善的雏形（对 OLED 来说 WDDM 不完整、TDR 未修、底座显示未打通）；本项目在此基础上由作者主导进行了**高度重构和大量修复、适配**：KMD 39.30 的本地 patch 覆盖 13 个文件、约 2,900 行新增/350 行删除（OLED、WDDM 合规、TDR、MPO/Present/ISR、dock/DP 等），另含四类 WDDM 查询问题的定位与反馈；UMD 为 ARM64 重新构建并做了关键兼容修复；另有 60 FPS 桌面与底座显示等。当前运行栈是高度改造后的本地版本：**不是从零原创，也不是上游的现成可用驱动**。感谢作者的开放分享。
+当时拿到的 GPU 部分只是一个有一定基础但远不完善的雏形（对 OLED 来说 WDDM 不完整、TDR 未修、底座显示未打通）；本项目在此基础上由作者主导完成了**整套 GPU 驱动栈的 OLED bring-up 和深度改造**：GPU 的 ACPI/资源、供电/时钟/PMIC 桥接、WDDM 合规（含四类 WDDM 查询问题的定位与反馈）、TDR、MPO/Present/ISR、KMD 39.30 高度重构、UMD ARM64 重建、60 FPS 桌面与底座显示等。KMD 39.30 的本地 patch 覆盖 13 个文件、约 2,900 行新增/350 行删除；UMD 为 ARM64 重新构建并做了关键兼容修复。当前运行栈是高度改造后的本地版本：**不是从零原创，也不是上游的现成可用驱动**。感谢作者的开放分享。
 
 ---
 
