@@ -8,7 +8,7 @@
 - `osenum.ps1` — `-Mode dump|validate|apply|revert`；`-Variant 3 -Width 1280` 为 external-only 1280×720。
 - `launch1.ps1` — SYSTEM 计划任务里运行，用 `WTSQueryUserToken` + `CreateProcessAsUser` 把目标脚本投到 **console session 1**。SSH 是 session 0，直接跑 `QueryDisplayConfig` 会 rc=87。
 - `run_apply3.ps1` — `-Mode apply -Variant 3 -Width 1280 -KeepSeconds 120`。
-- `run_auto_dock.ps1` — 开机自动切外屏：等待 `DockHpd=1` + `DockDpUp=1`（最多 120 s），自动跑 V3 并创建 `keep`，之后保持 external-only；无底座/无 TV 时跳过。日志 `auto_dock.log`。
+- `run_auto_dock.ps1` — 开机自动切外屏：等待 `DockHpd=1` + `DockDpUp=1`（最多 120 s），自动跑 V3（当前 `-Width 1920`，即 1920×1080@60）并创建 `keep`，之后保持 external-only；无底座/无 TV 时跳过。日志 `auto_dock.log`。
 - `install-autodock.ps1` — 注册 `OsEnumAutoDock` 计划任务（AtLogOn，SYSTEM，经 `launch1.ps1` 投到 console session 1）。
 - `run_validate.ps1` / `run_dump.ps1` — 只读；`run_ui.ps1` 在 session 1 开记事本触发 DWM Present；`jiggle.ps1` 移鼠标。
 - `apply-osenum.cmd` / `run-osenum.cmd` / `keep.cmd` — 人工双击兜底；`keep.cmd` 创建 `keep` 文件阻止 apply 120s 自动回退。
@@ -42,7 +42,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\osenum\insta
 schtasks /run /tn "OsEnumAutoDock"
 # 看 C:\Users\Public\osenum\auto_dock.log 与 apply-*.txt
 ```
-行为：AtLogOn 触发；最多等 120 s 的 `DockHpd=1`+`DockDpUp=1`；若 `DockSelected` 已为 1 则跳过；否则 `apply -Variant 3 -Width 1280` 并创建 `keep`。开机时 TV 未开/未接则不做切换；之后需要手动 `OsEnumApply3`。`keep` 会一直保留 external-only，不写 CCD 数据库。
+行为：AtLogOn 触发；最多等 120 s 的 `DockHpd=1`+`DockDpUp=1`；若 `DockSelected` 已为 1 则跳过；否则 `apply -Variant 3 -Width 1920` 并创建 `keep`。1920×1080@60 外接输出已由用户目视确认；冷启动自动切 1080p 待复测。开机时 TV 未开/未接则不做切换；之后需要手动 `OsEnumApply3`。`keep` 会一直保留 external-only，不写 CCD 数据库。
 
 ## 重要注意
 - **用电池时任务会 `Queued`**：Switch 未接充电器（`BatteryStatus=1`）时，`schtasks` 新建任务默认 `DisallowStartIfOnBatteries=true`，`launchlog` 没有 `launch: OK` 就是这个原因。先用 `Set-ScheduledTask` 把 `DisallowStartIfOnBatteries`/`StopIfGoingOnBatteries` 设 `false`（`StartWhenAvailable=true`）再 `Start-ScheduledTask`，或接 AC。
