@@ -152,3 +152,11 @@
 - KMD 39.30 源码快照与 `patches/dock-kmd-build39.30.patch`（含 pixel/Reg trace）已同步到 `Switch-OLED-WoA`；
 - `patches/tgd3d-arm64-build25-20261219.patch`、`scripts/build-tgd3d-arm64.ps1`、`scripts/arm64-windows-f.txt`、`scripts/build-kmd302.ps1` 已同步；
 - 新增 `notes/tgd3d-arm64-20261219.md`；更正 `notes/tgd3d-arm64ec-20261219.md` 中“DWM 加载 EC UMD”的旧结论。
+
+## 9. 开机自动切外屏（2026-12-19 06:02）
+
+- 新增 `C:\Users\Public\osenum\run_auto_dock.ps1` + 计划任务 `OsEnumAutoDock`（AtLogOn，SYSTEM，经 `launch1.ps1` 投到 console session 1）。
+- 逻辑：等待 `DockHpd=1` 且 `DockDpUp=1`（最多 120 s）；若 `DockSelected=1` 跳过；否则执行 `osenum.ps1 -Mode apply -Variant 3 -Width 1280 -KeepSeconds 60`，apply 开始约 5 s 后创建 `keep`，保持 external-only（不存 CCD 数据库）。无底座/TV 未开时不动作。
+- 当前 boot 手动触发一次成功：`auto_dock.log` 显示 `dock ready at +0 s` → `apply3 started` → `exit=0 Sel=1 Stage=0`；`DockSelected=1`、`B15Target0=0`、`ExtMpoCalls=68`、`DispNz=256`、`RegFetch=0x04000000`、DWM 稳定；apply 日志 `apply-20261219-060208.txt`。
+- 待下次冷启动验证 AtLogOn 自动触发；若 TV 未开，需手动 `OsEnumApply3` 或再开 TV 后触发。
+- 底座 USB hub/鼠标仍未解决（根端口 5 `VID_0000&PID_0002` Problem 43）；与自动切外屏独立。
