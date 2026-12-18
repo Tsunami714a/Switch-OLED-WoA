@@ -20,7 +20,7 @@
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30（当前 `AA6ABA7D…`，468,384 B）；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.31 测试版** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
 | 底座 HDMI 外接显示 | ✅ 可以 | KMD 39.30 + ARM64 UMD `56143129…`；外接 **1920×1080@60 Hz** 已由用户目视确认；DWM 稳定；`OsEnumAutoDock` 脚本 Width 1920（冷启动自动验证待做） |
-| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；U14 pathmatch 未修好；root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计待取 |
+| 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；U14 pathmatch 未修好；root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计完成（`notes/audit-dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
 | 底座热插拔 | ❌ 不支持 | 必须整机重启 |
@@ -33,7 +33,7 @@
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
 | 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | KMD 39.30 + ARM64 UMD；外接 1920×1080@60 Hz 已验证；自动切 1080p 冷启动复测待做 |
-| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；HubResend/Force 已关仍失败；U14 未修好；等 dock USB 审计，可能需 U7 Linux golden dump |
+| 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；HubResend/Force 已关仍失败；U14 未修好；dock USB 审计完成（`notes/audit-dock-usb-audit-20261219.md`）；下一步 HOS 判定与 U7 golden dump |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100%；温度回退 40°C 保护 |
 | 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 已发布到 GitHub；随验证更新 |

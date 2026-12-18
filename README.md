@@ -30,11 +30,11 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 息屏/休眠 | ✅ 已关闭 | `VIDEOIDLE`/`STANDBYIDLE` AC/DC=0，`powercfg /hibernate off` |
 | 底座 DP/EDID 链路 | ✅ 已通 | 带底座实测 `DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`、`DockConfigured=1`、`DockHubReady=1`；外接显示输出已可用 |
 | 底座 HDMI 视频输出 | ✅ 已解决 | 当前外接显示器 **1920×1080@60Hz** 已由用户目视确认；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 开机自动切外屏（脚本 Width 1920，冷启动自动复测待做）；新 HDMI 显示器整屏蓝是独立未解决问题 |
-| 底座 USB hub | ❌ 未枚举 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub `VID_057E&PID_200C` 仅 PHANTOM；U14 pathmatch 未修好；`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔掉、底座彻底断电均无效；dock USB 审计待取 |
+| 底座 USB hub | ❌ 未枚举 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub `VID_057E&PID_200C` 仅 PHANTOM；U14 pathmatch 未修好；`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔掉、底座彻底断电均无效；dock USB 审计完成（`notes/audit-dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
 | USB-C OTG 直插 U盘 | ❌ 未通 | 当前直插 `UsbcState=0`、`UsbcBqReg01=0x10`、`UsbcStatus2=0`；port power/SPDSRC 问题仍在排查 |
 | 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 构建未完成、**未部署** |
 
-**最新状态（2026-12-19）**：UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常）；底座 HDMI 视频输出已验证 **1920×1080@60Hz**（KMD 39.30 + ARM64 UMD `56143129…`，用户目视确认）；底座 USB hub 仍未枚举（root port 5 `VID_0000&PID_0002` Problem 43，U14 pathmatch 等均未修好，dock USB 审计待取）。详见 `STATUS.md`、`notes/uefi-build-path-hang-20261219.md`、`notes/os-display-39.30-20261219.md`、`notes/dock-usb-20261219.md`。
+**最新状态（2026-12-19）**：UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常）；底座 HDMI 视频输出已验证 **1920×1080@60Hz**（KMD 39.30 + ARM64 UMD `56143129…`，用户目视确认）；底座 USB hub 仍未枚举（root port 5 `VID_0000&PID_0002` Problem 43，U14 pathmatch 等均未修好；dock USB 审计已完成，见 `notes/audit-dock-usb-audit-20261219.md`）。详见 `STATUS.md`、`notes/uefi-build-path-hang-20261219.md`、`notes/os-display-39.30-20261219.md`、`notes/dock-usb-20261219.md`。
 
 ### 1.1 现在是否可以正常运行？
 
@@ -45,7 +45,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30/v232；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 | ✅ 正常 | switchbattery 1.0.0.30 + swbatt v6；I2C 稳定，图标/充电实时，拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
 | 底座 HDMI 外接显示 | ✅ 已解决 | 当前显示器外接 **1920×1080@60Hz** 已验证；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 自动切外屏，脚本 Width 1920（冷启动自动复测待做） |
-| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub 仅 PHANTOM；U14 pathmatch 未修好；HubResend/Force 已关；等 dock USB 审计 |
+| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub 仅 PHANTOM；U14 pathmatch 未修好；HubResend/Force 已关；审计完成，根因候选 UEFI pad 或 D+/D− 硬件 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
 | 手柄滑轨 Joy-Con（直插、不配对） | ⏳ 还不能用 | `swrail` 右滑轨驱动 + ACPI/DSDT 已构建；UEFI 构建未完成、未安装 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
@@ -59,7 +59,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
 | 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | **已解决**：1920×1080@60Hz 已验证（KMD 39.30 + ARM64 UMD）；自动切 1080p 冷启动复测待做 |
-| 底座 USB hub | 底座 U盘/键盘枚举 | ~70% | 仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计待取 |
+| 底座 USB hub | 底座 U盘/键盘枚举 | ~70% | 仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计完成；下一步 HOS/L4T golden dump |
 | 手柄滑轨（Joy-Con） | 掌机直插左右 Joy-Con 即用、不配对 | ~40% | `swrail`（UART，右 UAR2/左 UART-C）已实现并构建；ACPI/DSDT 已编译（`367C5800...`）；UEFI 时钟/pinmux 构建中，**未部署** |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `SwBatUsbPortInit`/BQ OTG 已加；`PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 已加，待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100% 满转；温度回退 40°C 保护 |
@@ -161,7 +161,7 @@ Switch-OLED-WoA/
 
 - **最新（2026-12-19）**：根端口 5 `USB\VID_0000&PID_0002\4&355858D2&0&5` Problem 43 / `CM_PROB_FAILED_POST_START`；dock hub `USB\VID_057E&PID_200C\MSFT20FW1000` 仅 PHANTOM；无鼠标/键盘/U 盘 HID。
 - **UEFI U14**：pathmatch U14 `D7BF6FF9…` 已正常开机，但 `XuPads` 修改没有修好 hub；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；root-hub 重启一次、HDMI 拔掉冷启动、底座彻底断电冷启动均无效。
-- **下一步**：等 dock USB 审计报告；必要时按审计做 U7 Linux golden dump；不要热插拔底座、不要反复 restart 根 hub；详见 `notes/dock-usb-20261219.md`。
+- **下一步**：按 dock USB 审计报告先做 HOS 判定与 U7 L4T golden dump（含 UEFI Shell dump）；不要热插拔底座、不要反复 restart 根 hub；详见 `notes/audit-dock-usb-audit-20261219.md`、`notes/dock-usb-20261219.md`。
 - **历史记录**：`DockHubReady=1` 只表示 HubOn ACK，不代表 USB hub 枚举；`HubOn` 只在进入 `SwDockReady` 前发一次，Ready 阶段未必重发；1.0.0.25 曾加重发并后续加入 `HubResendForce` 测试，均未让 hub 枚举；`bm92_dock.h` 与 WinX 上游 HubOn/SwDockHub 状态机相同，无现成完整 dock 实现可复用。
 
 ### 4.3 直插 U盘（OTG）备注
@@ -213,7 +213,7 @@ Switch-OLED-WoA/
 
 - [x] 底座 HDMI 视频输出：**1920×1080@60Hz 已验证**（KMD 39.30 + ARM64 UMD `56143129…`；DWM 稳定；用户目视确认）；
 - [ ] 自动切外屏 1080p 冷启动复测（`run_auto_dock.ps1 -Width 1920`）；
-- [ ] 底座 USB hub：仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔出、底座断电均无效；等 dock USB 审计，必要时 U7 Linux golden dump；
+- [ ] 底座 USB hub：仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔出、底座断电均无效；dock USB 审计已完成，下一步 HOS 判定与 U7 L4T golden dump；
 - [ ] 直插 U盘 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定；
 - [ ] 手柄滑轨 Joy-Con 直插；
 - [ ] 风扇真实温度接入；
