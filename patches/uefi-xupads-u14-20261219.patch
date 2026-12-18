@@ -1,0 +1,20 @@
+diff --git a/Drivers/SdMmcDxe/SdMmc.c b/Drivers/SdMmcDxe/SdMmc.c
+--- a/Drivers/SdMmcDxe/SdMmc.c
++++ b/Drivers/SdMmcDxe/SdMmc.c
+@@ -1773,4 +1773,6 @@ STATIC BOOLEAN
+     WpRm(XU_PAD, 0x008, 3U, 3U);                    // port 0: OTG
+-    WpRm(XU_PAD, 0x088, 0x3FU | BIT26 | BIT29, Hs);
+-    WpRm(XU_PAD, 0x08C, BIT2 | (0xFU << 3) | (0x1FU << 26), ((Cal >> 7) & 0xF) << 3 | ((Ext & 0x1F) << 26));
++    /* U14: clear PD2 (bit27) as Linux does; keep HS_CURR = fuse+6. */
++    WpRm(XU_PAD, 0x088, 0x3FU | BIT26 | BIT27 | BIT29, Hs);
++    /* U14: explicitly clear PD_DISC_OVRD/PD_CHRP_OVRD (bits1:0) to the Linux host value 0. */
++    WpRm(XU_PAD, 0x08C, BIT2 | 3U | (0xFU << 3) | (0x1FU << 26), ((Cal >> 7) & 0xF) << 3 | ((Ext & 0x1F) << 26));
+     WpRm(XU_PAD, 0x084, 7U << 6, BIT7);
+@@ -1779,5 +1781,6 @@ STATIC BOOLEAN
+     WpWr(XU_CAR, 0x29C, BIT18);
+     WpRm(XU_PAD, 0x288, (0x7FU << 12) | (0x7FU << 19), (0x1EU << 12) | (0xAU << 19));
+-    WpRm(XU_PAD, 0x284, BIT11 | 0x3FU, (7U << 3) | ((Cal >> 29) & 7U));
++    /* U14: mainline T210 HS_SQUELCH=2; keep DISCON=7 pending a Linux golden dump. */
++    WpRm(XU_PAD, 0x284, BIT11 | 0x3FU, (7U << 3) | 2U);
+     RamUs(1);
+     WpRm(XU_PAD, 0x288, BIT26, 0);
