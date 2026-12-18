@@ -12,7 +12,9 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 ## 特别鸣谢
 
-特别感谢 **ruje0504-2** —— [mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者。该项目的 GM20B WDDM 内核驱动、`tgd3d` 用户态驱动和 Mesa NVK Vulkan 移植为在 Switch 上运行 Windows 11 ARM64 提供了关键的 GPU 驱动基础；本仓库的 GPU、DWM 与底座显示工作都建立在这份开源成果之上。感谢作者的开放分享。
+特别感谢 **ruje0504-2** —— [mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者。感谢他公开 GM20B WDDM KMD、`tgd3d` 和 Mesa NVK 的初始源码，为本项目提供了复现和继续开发的起点。
+
+需要说明：**本仓库当前运行的 GPU 驱动栈（KMD 39.30、ARM64 UMD、60 FPS 桌面、TDR/WDDM 修复及底座显示）是本项目自行移植、修复和构建的本地成果**，上游并未提供可直接用于这台 Switch OLED 的现成驱动；这些后续工作属于本项目。感谢作者的开放分享，它让这些工作成为可能。
 
 ---
 
@@ -81,7 +83,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 状态 | `HardwareStatus=0`；`BootGpuMeasuredKhz=729600`；`BootGpuRailUv=0xc3500` |
 | 面板 / 桌面 | 720×1280 面板；**60 FPS 桌面（60 Hz VSync）**，不是 Microsoft Basic Display |
 
-GPU 用的是**我们自己的驱动栈**（`ruje0504-2/mesa-switch-woa` 的 KMD + 配套 UMD）；当前加载 KMD 39.30/v232 与 ARM64 UMD `56143129…`，dock 外接显示已可用（当前显示器 1920×1080@60Hz）。GPU 桌面正常与 60FPS 不受底座 USB/性能问题影响；详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
+GPU 基础源码来自 `ruje0504-2/mesa-switch-woa`；**当前运行的 GPU 驱动栈由本项目自行移植、修复和构建**（KMD 39.30/v232 + ARM64 UMD `56143129…`，含本项目独立的 WDDM/TDR 修复、60 FPS 桌面与 dock 显示工作）。当前 dock 外接显示已可用（当前显示器 1920×1080@60Hz）。GPU 桌面正常与 60FPS 不受底座 USB/性能问题影响；详见 [reports/gpu-driver-60fps-20261218.md](reports/gpu-driver-60fps-20261218.md)。
 
 ---
 
