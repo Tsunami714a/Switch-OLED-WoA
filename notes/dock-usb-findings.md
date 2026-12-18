@@ -52,7 +52,7 @@
   - `871-876`：`Dock.phase==SwDockReady` 时才首次调用 `SwBatConfigureSink`（设 BQ 输入限流）；**在 HubOn 之后**。
   - **没有任何在 Ready 后重发 HubOn / 重新进入 HubDelay 的逻辑。**
 - `1007-1010`：`SwBatUsbcPoll` 的 Sink 转换只 `Dev->Usbc=UsbcSink; DockInputDone=FALSE`，**未调用 `SwBatConfigureSink`**。
-  - WinX 上游 `11f0045` 同位置（`notes/dock-usb-work/switchbattery-upstream-11f0045.c:571-574`）：`Status = SwBatConfigureSink(Dev); SwBatTrace("UsbcSinkStatus"); if(NT_SUCCESS) Dev->Usbc=UsbcSink;`。
+- WinX 上游 `11f0045` 同位置：`Status = SwBatConfigureSink(Dev); SwBatTrace("UsbcSinkStatus"); if(NT_SUCCESS) Dev->Usbc=UsbcSink;`。
 - `1103-1112` `SwBatEvtUsbcTimer`：`SwBatUsbcPoll` → `SwBatDockPoll`；Dock 状态机只在 `UsbcSink` 或 `Dock.owned` 时跑。
 - `SwBatDockWrite`（`791-803`）：已改为 `{Reg}+SwBatWriteBlock`，支持 9/13 字节 VDM；1.0.0.19 起 `DockPhase=10` 证明它工作。
 
@@ -172,6 +172,6 @@ pnputil /enum-devices /class DiskDrive
 
 - `F:\switch-woa\build\switchbatt-test\switchbattery.c`（`SwBatDockPoll` 829-880、`SwBatUsbcPoll` 984-1010、`SwBatEvtUsbcTimer` 1103-1112）
 - `F:\switch-woa\build\switchbatt-test\bm92_dock.h`（`SwDockSend` 59-74、`SwDockReply` 204-244、`SwDockTick` 245-301）
-- `F:\switch-woa\notes\dock-usb-work\switchbattery-upstream-11f0045.c`（WinX `SwitchBattery/src/switchbattery.c`，Sink 路径 571-574）
-- `F:\switch-woa\notes\dock-usb-work\bm92_dock-upstream-11f0045.h`（WinX `bm92_dock.h`）
+- WinX `11f0045` 的 `SwitchBattery/src/switchbattery.c`（Sink 路径 571-574）
+- WinX `11f0045` 的 `bm92_dock.h`
 - 会话：`session-fa5ee749-bc6b-419e-a226-96a65953281c` 的 seq 13001/13035/13188/13385/13734/13758/14028 等（工具结果原文）
