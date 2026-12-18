@@ -33,6 +33,7 @@ schtasks /run /tn "UiForce"
 判读：`HKLM\SYSTEM\CurrentControlSet\Services\tegragpurender\Parameters` 的 trace（`Sel`、`ActiveTarget`、`LinkTrained`、`PresentSource`、`PresExt`、`PFAction`、`PresentShadowToPrimary`、`PresentCopyPitch`、`DockFlipCalls`、`DispAddr`、`VblankAck`、`DockLinkStage` 等）。
 
 ## 重要注意
+- **用电池时任务会 `Queued`**：Switch 未接充电器（`BatteryStatus=1`）时，`schtasks` 新建任务默认 `DisallowStartIfOnBatteries=true`，`launchlog` 没有 `launch: OK` 就是这个原因。先用 `Set-ScheduledTask` 把 `DisallowStartIfOnBatteries`/`StopIfGoingOnBatteries` 设 `false`（`StartWhenAvailable=true`）再 `Start-ScheduledTask`，或接 AC。
 - `apply` 的 `KeepSeconds=120`；任务慢时 `keep` 要在 apply 开始后（apply 开头会删 keep）且 120s 内创建。**先看 launchlog/文件时间**，不要过早判失败。
 - `PFAction`/`PresentSource` 只在 Present 内写；外屏激活后若 DWM 不 Present，它们会保持旧值/0。
 - `PresentFlipCfg` 是独立配置（默认 B；1=A、2=B、3=C）；trace 是 `PresentFlipMode`（曾同名自锁，39.24 起分离）。
