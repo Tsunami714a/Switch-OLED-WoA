@@ -17,7 +17,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 子系统 | 状态 | 说明 |
 |---|---|---|
 | GPU / TDR / KMD 基础 | ✅ 稳定 | 当前 KMD build39（`05CCA2B1`，427,936 B）；60 FPS 桌面；`HardwareStatus=0`、`BootGpuMeasuredKhz=729600`；build37 为回退基线 |
-| 电池图标 / 充电 | ⚠️ 有故障 | switchbattery 1.0.0.27（`5AD58D5B`）已加载；BM92T/PD I2C 仍超时（`LastGaugeError/LastChargerError=0xC00000B5`），图标不实时、拔插电状态卡旧；`ROOT\SWBATT` 第二 Battery 本次已不再出现 |
+| 电池图标 / 充电 | ✅ 已解决 | switchbattery **1.0.0.30**（`80756ABB`）+ swbatt **v6**（`F09CC217`）；I2C 稳定（`I2C_C000_Timeouts=34928` 不再增长、gauge/charger 0 错误、`PdFailures=0`）；图标/充电状态实时、拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
 | 风扇 | ⚠️ 仍 100% | 温度回退 40°C 保护；后续接入真实温度 |
 | 息屏/休眠 | ✅ 已关闭 | `VIDEOIDLE`/`STANDBYIDLE` AC/DC=0，`powercfg /hibernate off` |
 | 底座 DP/EDID 链路 | ⚠️ 部分 | 带底座实测：`DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`、`DockConfigured=1`、`DockHubReady=1`；但 `DockDpUp=0`、`DockDpEnable=0`、`DockLastStatus=0xC0000185` |
@@ -26,16 +26,16 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | USB-C OTG 直插 U盘 | ❌ 未通 | 当前直插 `UsbcState=0`、`UsbcBqReg01=0x10`、`UsbcStatus2=0`；port power/SPDSRC 问题仍在排查 |
 | 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 构建未完成、**未部署** |
 
-**最新实验状态（2026-12-18）**：已离线部署 **KMD build39（`05CCA2B1`）+ switchbattery 1.0.0.27（`5AD58D5B`）** 并带底座实测：底座灯常亮、`DockHpd=1`、`DockConfigured=1`、`DockHubReady=1`，但外接 target 仍未激活、dock hub 仍 PHANTOM、电池 I2C 仍超时；`ROOT\SWBATT` 第二 Battery 本次未出现。详见 `STATUS.md`。
+**最新实验状态（2026-12-18）**：已离线部署 **KMD build39（`05CCA2B1`）+ switchbattery 1.0.0.27（`5AD58D5B`）** 并带底座实测：底座灯常亮、`DockHpd=1`、`DockConfigured=1`、`DockHubReady=1`，但外接 target 仍未激活、dock hub 仍 PHANTOM；**电池 I2C 已在 switchbattery 1.0.0.30 + swbatt v6 解决（图标/充电正常）**；`ROOT\SWBATT` 第二 Battery 未再出现。详见 `STATUS.md`。
 
 ### 1.1 现在是否可以正常运行？
 
-**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR、60 FPS 桌面稳定；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**电池图标/充电状态仍不稳定**，**手柄滑轨未部署**，**风扇仍 100% 满转**。
+**掌机模式可以正常开机进入 Windows 11 桌面并日常使用**：GPU/TDR、60 FPS 桌面、**电池图标/充电**稳定；但**底座 HDMI、底座 USB hub、直插 U盘 OTG 目前还不能正常用**，**手柄滑轨未部署**，**风扇仍 100% 满转**。
 
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD build37/v232；TDR 已稳定；`tegragpurender` RUNNING |
-| 电池图标 / 充电 | ⚠️ 不稳定 | switchbattery 1.0.0.27；BM92T/PD I2C 仍超时，图标不实时；`ROOT\SWBATT` 第二 Battery 本次未出现 |
+| 电池图标 / 充电 | ✅ 正常 | switchbattery 1.0.0.30 + swbatt v6；I2C 稳定，图标/充电实时，拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
 | 底座 HDMI 外接显示 | ❌ 还不行 | `DockHpd=1`/`DockConfigured=1`，但 `DockRecFvp` 未出现、`SetTimingsPathCount=1`、`DockSetTargetExternal=0`；F13 门控死锁待 build39.1 |
 | 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 descriptor 枚举失败；dock hub 仅 PHANTOM；不是 HubOn 重发问题 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
