@@ -1,5 +1,7 @@
 # HANDOFF — 2026-12-19 UEFI U14 构建与内屏花屏排查
 
+> **2026-12-19 更新：已解决。** 根因是构建路径长度（v4 用 `/root/uefi-work/edk2` 20 字符，本地用 `/home/builder/build/edk2` 24 字符）导致 DxeCore +4 KiB / SEC +96 B / FV 布局变化；用 20 字符路径 `/home/builder/edk2xx` 重建后内屏正常。当前 SD 运行 pathmatch U14 `D7BF6FF9…`。详见 `notes/uefi-build-path-hang-20261219.md`。以下内容为历史排查记录。
+
 ## 一句话现状
 
 - UEFI U14 已可在本机（QEMU Ubuntu）编译，但**所有 U14 构建都在 Switch 内屏 UEFI 初始化阶段花屏**；旧可用 v4（`023E1015…`）正常。

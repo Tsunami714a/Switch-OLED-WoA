@@ -160,3 +160,12 @@
 - 当前 boot 手动触发一次成功：`auto_dock.log` 显示 `dock ready at +0 s` → `apply3 started` → `exit=0 Sel=1 Stage=0`；`DockSelected=1`、`B15Target0=0`、`ExtMpoCalls=68`、`DispNz=256`、`RegFetch=0x04000000`、DWM 稳定；apply 日志 `apply-20261219-060208.txt`。
 - 待下次冷启动验证 AtLogOn 自动触发；若 TV 未开，需手动 `OsEnumApply3` 或再开 TV 后触发。
 - 底座 USB hub/鼠标仍未解决（根端口 5 `VID_0000&PID_0002` Problem 43）；与自动切外屏独立。
+
+## 10. 外接显示器 1080p60 验证（2026-12-19 11:39 Switch 本地时间）
+
+- 触发 `OsEnumApply1080` 任务（`run_apply1080.ps1` → `osenum.ps1 -Mode apply -Variant 3 -Width 1920 -KeepSeconds 120`）；apply 开始约 12 s 后手动创建 `keep`，保持 external-only；日志 `apply-20261219-113936.txt`。
+- CCD：active path 为 source0 1920×1080 → target1 1920×1080；target preferred 1920×1080、total 2200×1125、pclk 148,500,000、60 Hz。
+- KMD：`DockSetTargetMode=2`、`DockSetTargetTarget=1`、`DockSetTargetExternal=1`、`DockSetTargetResult=0`、`DockSelected=1`、`DockLinkStage=0`、`DockLinkTrained=1`；`ExtMpoW/H=1920/1080`、`ExtMpoPitch=7680`、`ExtMpoCalls` 持续增长、`ExtMpoRejects=0`、`ExtMpoStage=11`、`ExtMpoStatus=0`、`DockFlipCalls` 持续增长；DWM PID 稳定。
+- 用户目视确认外接显示器 **1920×1080@60 Hz 正常显示**。
+- 开机自动切外屏脚本 `C:\Users\Public\osenum\run_auto_dock.ps1` 已把 `-Width` 由 `1280` 改为 `1920`（Switch 上原文件备份 `run_auto_dock.ps1.bak1280`；仓库 `host-tools/osenum/run_auto_dock.ps1` 已同步）。冷启动自动切 1080p 仍需再验证一次；当前 1080p 是手动 apply + `keep` 保持。
+- 新 HDMI 显示器整屏蓝仍是独立未解决问题；如果换到那台显示器，自动 1080p 可能也会蓝。
