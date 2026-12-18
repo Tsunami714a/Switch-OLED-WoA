@@ -16,7 +16,7 @@
 
 > **GPU 驱动（重点）**：`tegragpurender` KMD（当前 39.30/v232，`AA6ABA7D…`，驱动版本 `0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ 配套 UMD `TegraGpuD3DVk.dll`（当前 ARM64 `56143129…`）；**桌面 60 FPS（60 Hz VSync）**，不是 Microsoft Basic Display。详见 `reports/gpu-driver-60fps-20261218.md`、`notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64-20261219.md`。NVK 未安装。
 
-> **出处说明**：本项目不是从零原创 GPU 驱动。WDDM KMD 与 `tgd3d`/NVK 的基础源码均来自 `ruje0504-2/mesa-switch-woa`；但当时拿到的只是有基础但远不完善的雏形（WDDM 不完整、TDR 未修、底座显示未打通），当前能用的 OLED GPU 驱动栈是后来本项目一步一步修复、适配和构建出来的，包含 OLED 适配、部分 WDDM/TDR 问题修复、dock/DP/MPO 集成、本地构建和 ARM64 UMD 等修改。
+> **出处说明**：本项目不是从零原创 GPU 驱动。WDDM KMD 与 `tgd3d`/NVK 的基础源码均来自 `ruje0504-2/mesa-switch-woa`；但当时拿到的只是有基础但远不完善的雏形（WDDM 不完整、TDR 未修、底座显示未打通）。当前 KMD 39.30 经过本项目高度重构（本地 39.30 patch 统计：13 个文件，+2,894/-357 行）；UMD 为 ARM64 重新构建并做关键兼容修复（ARM64/EC 补丁 3 个文件，+16/-7 行）；GPU/NVK 主体仍沿用上游起点。另外包含 OLED 适配、四类 WDDM 查询问题反馈、部分 WDDM/TDR 修复、dock/DP/MPO 集成和 60 FPS 桌面等本地工作。
 
 ## 2. KMD（`tegragpurender`）出处
 
