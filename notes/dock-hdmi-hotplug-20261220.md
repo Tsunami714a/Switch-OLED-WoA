@@ -1,8 +1,8 @@
-# 底座 HDMI/DP 热插入验证（2026-12-20）
+# 底座 HDMI/DP 热插入观察（2026-12-20）
 
-> 结论：**Windows 11 已经启动后，把 Switch 放入接好 AC/HDMI 的原装底座，HDMI/DP 视频可以热插入并在无需重启的情况下切到外屏。**
+> 结论：**06:23 的一次热插入确实切到了外屏，但它发生在 `auto_dock` 任务的运行窗口内。** 任务在 06:22:52 启动，等待到 dock ready 后于 06:23:28 选中外屏。之后用户又插拔了两次；07:14 查询时 `DockSelected=0`、`DockLinkTrained=0`，`auto_dock.log` 没有新记录。
 >
-> 此前文档中的“底座不能热插拔”是过于笼统的结论，来源是底座 USB hub 热插拔后不枚举；它不能推广到 HDMI/DP 视频输出。本次没有单独验证热拔出。
+> 因此，**显示链路可以在脚本选中 target 后工作，但当前没有实现无脚本/常驻检测下的自动重切**。之前把“不能热插拔”简单改成“HDMI 热插拔可用”也不够准确；准确说法是“auto_dock 窗口内可切，重复热插拔自动切屏尚未实现”。
 
 ## 测试条件
 
@@ -35,10 +35,24 @@
 - `USB\VID_057E&PID_200C\MSFT20FW1000` 仍为 PHANTOM
 - root port 5 仍是 `USB\VID_0000&PID_0002\4&355858D2&0&5`，Problem 43 / `CM_PROB_FAILED_POST_START`
 
+## 后续两次插拔（07:14 复核）
+
+用户确认当前仍在底座上，但 `auto_dock` 任务已结束，没有新的日志：
+
+- `DockSelected=0`
+- `DockHpd=1`、`DockDpUp=1`
+- `DockLinkStage=1`、`DockLinkTrained=0`
+- `DockSetTargetExternal=0`、`ExtMpoW/H=720×1280`
+- `Generic Monitor (24E2G2200)` 仍 Present/OK
+- switchbattery 仍报告 `DockPhase=10`、`DockHubReady=1`、`UsbcPartnerPower=1`
+
+结合用户说的“因为脚本检测显示器有时间限制”，当前问题不是显示链路彻底不能切，而是**一次性 `auto_dock` 任务在 120 s 窗口后结束，后续插拔没有常驻检测/重新触发**。
+
 因此准确的结论是：
 
-- **HDMI/DP 视频热插入：已验证可用**
+- **HDMI/DP 视频热插入（`auto_dock` 任务运行窗口内）：成功一次**
+- **`auto_dock` 结束后重复插拔：不会自动重切（07:14 已观察到 Selected=0、LinkTrained=0）**
 - **底座 USB hub 热插拔：仍不支持/未通；USB hub 测试仍需带底座冷启动**
 - **热拔出：未单独验证**
 
-旧文档中“底座不能热插拔”的笼统表述应限定为 USB hub；本次结果与 `notes/dock-status-20261217.md` 当时的 USB 测试背景并不矛盾，但该报告不应再被用来否定视频热插入。
+旧文档中“底座不能热插拔”的笼统表述不准确，因为视频链路确实能在脚本触发后切外屏；但它又捕捉到了真实限制：当前自动热插拔/重复热插拔没有实现。下一步需要区分“脚本窗口内的一次成功”与“常驻/驱动级实时检测”。
