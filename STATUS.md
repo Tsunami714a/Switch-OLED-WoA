@@ -2,6 +2,7 @@
 
 > 本文件记录当前运行版本、已验证/待验证内容、已知问题和下一步。
 > **2026-12-19 更新：底座 HDMI 外接显示已验证 1920×1080@60 Hz**（KMD 39.30 + 新 ARM64 UMD；手动切换由用户目视确认；`OsEnumAutoDock` 脚本已改 Width 1920，冷启动自动验证待做）；UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD 运行 pathmatch U14 `D7BF6FF9…`，内屏正常）；底座 USB hub/外接鼠标仍不枚举。
+> **2026-12-20 更新：底座 HDMI/DP 视频热插入已验证可用**（Windows 启动后放入底座，无需重启；`auto_dock` 切到外屏）。此前“底座不能热插拔”是笼统误判，实际是 USB hub 热插拔不工作；USB hub 热插拔仍需带底座冷启动。见 `notes/dock-hdmi-hotplug-20261220.md`。
 > 项目目标：**掌机模式与底座模式都达到日用基线**；当前主要缺口见 §0.2 及最新 notes。
 
 > 阅读提示：顶部 §0/§1 为当前状态；§2 之后保留了不同阶段的快照，个别旧版本数字（如 build37/build38、switchbattery 1.0.0.25、UEFI v4）属于当时记录，以顶部和最新 notes 为准。
@@ -22,11 +23,12 @@
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30（当前 `AA6ABA7D…`，468,384 B）；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 / 息屏 | ✅ 可以 | switchbattery **1.0.0.31 测试版** + swbatt **v6**；I2C 稳定（`I2C_C000_Timeouts=34928`、gauge/charger 0 错误）；`ROOT\SWBATT` 不占 BatteryClass；息屏/休眠关闭 |
-| 底座 HDMI 外接显示 | ✅ 可以 | KMD 39.30 + ARM64 UMD `56143129…`；外接 **1920×1080@60 Hz** 已由用户目视确认；DWM 稳定；`OsEnumAutoDock` 脚本 Width 1920（冷启动自动验证待做） |
+| 底座 HDMI 外接显示 | ✅ 可以 | KMD 39.30 + ARM64 UMD `56143129…`；外接 **1920×1080@60 Hz** 已由用户目视确认；DWM 稳定；`OsEnumAutoDock` 脚本 Width 1920（冷启动自动验证待做）；**HDMI 热插入已验证**（Windows 启动后放入底座、无需重启） |
 | 底座 USB hub / U盘 / 键盘 / 鼠标 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；`VID_057E&PID_200C` hub Phantom；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；U14 pathmatch 未修好；root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | `UsbcState=0`、`UsbcBqReg01=0x10`；port power/SPDSRC 未解决 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
-| 底座热插拔 | ❌ 不支持 | 必须整机重启 |
+| 底座 HDMI/DP 视频热插拔 | ✅ 热插入可用 | Windows 启动后放入底座、无需重启；自动切外屏 1920×1080；热拔出未单独验证 |
+| 底座 USB hub 热插拔 | ❌ 仍不支持 | 热插入后 hub 仍 PHANTOM、root port 5 失败；USB hub 测试仍需带底座冷启动 |
 
 ## 0.2 正在进行的项目与进度
 
@@ -35,7 +37,7 @@
 | 项目 | 目标 | 进度 | 状态 / 下一步 |
 |---|---|---|---|
 | 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
-| 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | KMD 39.30 + ARM64 UMD；外接 1920×1080@60 Hz 已验证；自动切 1080p 冷启动复测待做 |
+| 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | KMD 39.30 + ARM64 UMD；外接 1920×1080@60 Hz 已验证；热插入自动切屏已验证；自动切 1080p 冷启动复测待做 |
 | 底座 USB hub / 外接鼠标 | 底座 U盘/键盘/鼠标枚举 | ~70% | root port 5 描述符请求失败；HubResend/Force 已关仍失败；U14 未修好；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）；下一步 HOS 判定与 U7 golden dump |
 | 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 待定位 |
 | 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100%；温度回退 40°C 保护 |
@@ -142,7 +144,7 @@ DockNotified=1, DockNotifyChildStatus=0
 
 ## 3. 已知风险/限制
 
-- 底座不能热插拔；重插后 LED 灭、状态残留，必须重启。
+- 底座 **USB hub** 热插拔后不枚举，USB hub 测试必须带底座冷启动；**HDMI/DP 视频热插入已验证可用**（热拔出未单独验证）。
 - KMD 早期加载；pending 后可能要 GPU 重启/离线换卡才生效。
 - pending 目标文件已存在会导致整组改名失败（`.old4` 教训）。
 - `switchbattery` 是 PnP 驱动，`sc stop` 返回 1052；`pnputil /restart-device` 曾挂起。
