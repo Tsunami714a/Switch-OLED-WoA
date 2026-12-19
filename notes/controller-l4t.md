@@ -201,7 +201,7 @@ struct joycon_input_report {
 ### 5.2 OLED 滑轨（P3）
 
 1. 掌机模式左右 Joy-Con 插入；`Get-PnpDevice` 应有 UART2/SIO 设备绑定；`ACPI\SWOA0E01` 若仍 phantom 需先补 ACPI。
-2. 按键/摇杆/IMU/震动/LED/电量同 5.1；拔出/插入（注意 Switch 底座 USB hub 热插拔不工作，HDMI 视频热插入已验证；Joy-Con 滑轨支持热插拔，但先小步测试）。
+2. 按键/摇杆/IMU/震动/LED/电量同 5.1；拔出/插入（注意 Switch 底座 USB hub 热插拔不工作，HDMI 视频热插入仅在 auto_dock 窗口内成功、重复插拔不自动重切；Joy-Con 滑轨支持热插拔，但先小步测试）。
 3. L4T 对照：`evtest` / `joycond` / `libevdev`；L4T 左右串口设备名 `Nintendo Switch Left/Right Joy-Con Serial`。
 
 ### 5.3 USB（P4）
@@ -216,7 +216,7 @@ struct joycon_input_report {
 - `WifiBt` 当前明确没有配对/ACL；Windows 原生配对是否足够需 P0 验证；`BluetoothUserService` 当前 Stopped。 
 - `switchsio` 是 **Switch Lite HDH-001** 专用（ACPI `SWOA0902`、UART-C）；不能直接用于 OLED 滑轨；`ACPI\SWOA0E01` 当前为 phantom。 
 - 直插 USB host（xHCI/OTG）仍未打通；Pro 有线/充电握把现阶段不可用。 
-- 底座 USB hub 不能热插拔、`switchbt`/BthMini 稳定性等已知限制仍适用；HDMI/DP 视频热插入已验证；任何 reg 修改都应保留备份、不要自动重启。
+- 底座 USB hub 不能热插拔、`switchbt`/BthMini 稳定性等已知限制仍适用；HDMI/DP 热插入只在 `auto_dock` 任务窗口内成功过，无脚本实时检测未实现；任何 reg 修改都应保留备份、不要自动重启。
 
 ## 7. 关键文件/参考
 
