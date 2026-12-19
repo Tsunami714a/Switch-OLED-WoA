@@ -2,11 +2,13 @@
 
 > 本报告是 2026-12-17 的历史排查记录；后续审计与当前状态见 `notes/dock-usb-20261219.md`、`STATUS.md`。
 
+> **2026-12-20 更正**：本报告中的“底座不能热插拔”来自 USB hub 热插拔后不枚举，不能推广到 HDMI/DP 视频。2026-12-20 已验证 Windows 启动后热插入底座可自动切外屏；USB hub 热插拔仍不工作。见 `notes/dock-hdmi-hotplug-20261220.md`。
+
 - 时间：2026-12-17 23:30（Asia/Shanghai）
 - 机器：Nintendo Switch OLED（Tegra X1+ / T210B01，Aula 板，`RsrcDockChip=0x2120`、`RsrcDockBoardId=0x40000` / board=3）
 - 系统：Windows 11 ARM64；项目根 `F:\switch-woa`
 - 目标：原装底座同时实现 **HDMI 外接显示** + **底座 USB hub（键盘/U盘）**；底座 AC 供电、HDMI 接 Philips 24E2G2200（`PHLC39E`）、U盘/键盘接底座 USB 口。
-- 说明：本报告以**最近一次底座在场**（`DockHpd=1`、monitor `Started`）时的注册表/设备快照为准；最后几次现场查询是**U盘直插、无底座**（`DockHpd=0`、monitor `Disconnected`）。底座不能热插拔，重插后底座 LED 灭、状态机不重跑，需要重启。
+- 说明：本报告以**最近一次底座在场**（`DockHpd=1`、monitor `Started`）时的注册表/设备快照为准；最后几次现场查询是**U盘直插、无底座**（`DockHpd=0`、monitor `Disconnected`）。底座不能热插拔（**2026-12-20 更正：此结论仅适用于 USB hub；HDMI/DP 视频热插入已验证可用**），重插后底座 LED 灭、状态机不重跑，需要重启。
 
 ---
 

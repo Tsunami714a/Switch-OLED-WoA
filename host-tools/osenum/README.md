@@ -49,5 +49,5 @@ schtasks /run /tn "OsEnumAutoDock"
 - `apply` 的 `KeepSeconds=120`；任务慢时 `keep` 要在 apply 开始后（apply 开头会删 keep）且 120s 内创建。**先看 launchlog/文件时间**，不要过早判失败。
 - `PFAction`/`PresentSource` 只在 Present 内写；外屏激活后若 DWM 不 Present，它们会保持旧值/0。
 - `PresentFlipCfg` 是独立配置（默认 B；1=A、2=B、3=C）；trace 是 `PresentFlipMode`（曾同名自锁，39.24 起分离）。
-- 显示器无画面会自动休眠/链路异常；测试前**显示器断电重启**；不要热插拔底座。
+- 显示器无画面会自动休眠/链路异常；测试前**显示器断电重启**；HDMI/DP 视频热插入已验证；USB hub 测试仍不要热插拔底座。
 - 仅调试用；不要把运行结果/凭据写进公开仓库。

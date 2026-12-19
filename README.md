@@ -22,7 +22,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：
 
 - **掌机模式**：开机进入桌面、GPU/TDR 稳定、内屏与触摸、60 FPS 桌面、电量/充电、WiFi/SSH、音频/HID、按键/手柄、风扇温控、直插 USB-C OTG 等日常能力。当前主要缺口：风扇仍是 100%、Joy-Con 滑轨驱动未部署、直插 OTG 未通、睡眠/待机策略待完善。
-- **底座模式**：HDMI 视频输出、底座 USB hub/有线网络/键鼠、充电、自动切屏、稳定运行与底座热插拔。当前已完成 1920×1080@60Hz 视频输出；主要缺口：USB hub 仍未枚举、自动切 1080p 的冷启动复测未做、底座热插拔不支持、风扇温控未接；新 HDMI 显示器整屏蓝是独立问题。
+- **底座模式**：HDMI 视频输出、底座 USB hub/有线网络/键鼠、充电、自动切屏、稳定运行与底座 HDMI 热插入。当前已完成 1920×1080@60Hz 视频输出，并已验证 Windows 启动后热插入底座可自动切外屏、无需重启；主要缺口：USB hub 仍未枚举、USB hub 热插拔后仍不枚举/需带底座冷启动、自动切 1080p 的冷启动复测未做、风扇温控未接；新 HDMI 显示器整屏蓝是独立问题。
 
 具体进度和证据见 `STATUS.md` 及 `notes/`。
 
@@ -43,12 +43,14 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 | 风扇 | ⚠️ 仍 100% | 温度回退 40°C 保护；后续接入真实温度 |
 | 息屏/休眠 | ✅ 已关闭 | `VIDEOIDLE`/`STANDBYIDLE` AC/DC=0，`powercfg /hibernate off` |
 | 底座 DP/EDID 链路 | ✅ 已通 | 带底座实测 `DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`、`DockConfigured=1`、`DockHubReady=1`；外接显示输出已可用 |
-| 底座 HDMI 视频输出 | ✅ 已解决 | 当前外接显示器 **1920×1080@60Hz** 已由用户目视确认；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 开机自动切外屏（脚本 Width 1920，冷启动自动复测待做）；新 HDMI 显示器整屏蓝是独立未解决问题 |
+| 底座 HDMI 视频输出 | ✅ 已解决 | 当前外接显示器 **1920×1080@60Hz** 已由用户目视确认；KMD 39.30 + ARM64 UMD `56143129…`；HDMI 热插入已验证（Windows 启动后放入底座、无需重启，`auto_dock` 切到外屏）；`OsEnumAutoDock` 冷启动自动复测待做；新 HDMI 显示器整屏蓝是独立未解决问题 |
 | 底座 USB hub | ❌ 未枚举 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub `VID_057E&PID_200C` 仅 PHANTOM；U14 pathmatch 未修好；`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔掉、底座彻底断电均无效；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
 | USB-C OTG 直插 U盘 | ❌ 未通 | 当前直插 `UsbcState=0`、`UsbcBqReg01=0x10`、`UsbcStatus2=0`；port power/SPDSRC 问题仍在排查 |
 | 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 时钟/pinmux 构建中、**未部署** |
 
 **最新状态（2026-12-19）**：UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常）；底座 HDMI 视频输出已验证 **1920×1080@60Hz**（KMD 39.30 + ARM64 UMD `56143129…`，用户目视确认）；底座 USB hub 仍未枚举（root port 5 `VID_0000&PID_0002` Problem 43，U14 pathmatch 等均未修好；dock USB 审计已完成，见 `notes/dock-usb-audit-20261219.md`）。详见 `STATUS.md`、`notes/uefi-build-path-hang-20261219.md`、`notes/os-display-39.30-20261219.md`、`notes/dock-usb-20261219.md`。
+
+> **2026-12-20 更新**：底座 HDMI/DP **热插入**已验证——Windows 启动后把 Switch 放回接好 AC/HDMI 的底座，无需重启，`auto_dock` 已切到外屏；见 [`notes/dock-hdmi-hotplug-20261220.md`](notes/dock-hdmi-hotplug-20261220.md)。此前“底座不能热插拔”的笼统说法来自 USB hub 热插拔不枚举，不能推广到视频；USB hub 热插拔仍不工作，USB hub 测试仍需带底座冷启动。热拔出未单独验证。
 
 ### 1.1 现在是否可以正常运行？
 
@@ -58,12 +60,13 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30/v232；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 | ✅ 正常 | switchbattery **1.0.0.31 测试版** + swbatt v6；I2C 稳定，图标/充电实时，拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
-| 底座 HDMI 外接显示 | ✅ 已解决 | 当前显示器外接 **1920×1080@60Hz** 已验证；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 自动切外屏，脚本 Width 1920（冷启动自动复测待做） |
+| 底座 HDMI 外接显示 | ✅ 已解决 | 当前显示器外接 **1920×1080@60Hz** 已验证；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 自动切外屏，脚本 Width 1920（冷启动自动复测待做）；**HDMI 热插入已验证**（Windows 启动后放入底座、无需重启） |
 | 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub 仅 PHANTOM；U14 pathmatch 未修好；HubResend/Force 已关；审计完成，根因候选 UEFI pad 或 D+/D− 硬件 |
 | 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
 | 手柄滑轨 Joy-Con（直插、不配对） | ⏳ 还不能用 | `swrail` 右滑轨驱动 + ACPI/DSDT 已构建；UEFI 时钟/pinmux 构建中、未部署 |
 | 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
-| 底座热插拔 | ❌ 不支持 | 拔插后底座 LED 灭、状态残留，必须整机重启 |
+| 底座 HDMI/DP 视频热插拔 | ✅ 热插入可用 | Windows 启动后放入底座、无需重启；自动切外屏 1920×1080；热拔出未单独验证 |
+| 底座 USB hub 热插拔 | ❌ 仍不支持 | 热插入后 hub 仍 PHANTOM、root port 5 失败；USB hub 测试仍需带底座冷启动 |
 
 ### 1.2 正在进行的项目与进度
 
@@ -132,6 +135,7 @@ Switch-OLED-WoA/
 5. [reports/dock-merge-status-20261217.md](reports/dock-merge-status-20261217.md) — dock 驱动合并/版本树
 6. [docs/底座DP_技术参考.md](docs/底座DP_技术参考.md) — 底座 DP 的硬件/协议参考
 7. [DRIVER_SOURCES.md](DRIVER_SOURCES.md) — 驱动源码在哪、来自哪个上游/提交、我们改了什么、什么许可证
+8. [notes/dock-hdmi-hotplug-20261220.md](notes/dock-hdmi-hotplug-20261220.md) — 底座 HDMI/DP 热插入验证，以及“不能热插拔”口径的更正
 
 ---
 
@@ -140,7 +144,7 @@ Switch-OLED-WoA/
 - 主机：Nintendo Switch OLED（Aula，Tegra X1+ / T210B01），`RsrcDockChip=0x2120`、`RsrcDockBoardId=0x40000`
 - 系统：Windows 11 ARM64（UEFI = pathmatch U14 DEBUG，基于 `windows-switch` + `usb-win11only`；当前 SD `bl33.bin` `D7BF6FF9…`；UEFI 构建必须保持 20 字符 WORKSPACE 路径，见 `notes/uefi-build-path-hang-20261219.md`）
 - 底座：原装 dock，AC 供电，HDMI 接 Philips 24E2G2200（`PHLC39E`），USB 口接 U盘/键盘
-- 已知硬件限制：**底座不能热插拔**；拔插后底座 LED 灭、状态机状态残留，需要整机重启
+- 已知限制：**USB hub 热插拔后不枚举**，需要带底座冷启动；**HDMI/DP 视频热插入已验证可用**（Windows 启动后放入底座，无需重启；热拔出未单独验证）
 - 固件：`\tegra210b01_xusb_firmware` 需在 FAT 根（UEFI 加载）
 - KMD：`tegragpurender`（Mesa-based WDDM display/miniport），`ImagePath` 指向 `tegragpurender_v232.sys`
 - 辅助驱动：`switchbattery`（BM92T/BQ24193/gauge/battery class）、`swbatt`（DP rail 供电预置，I2C1-off）、`swhid`
@@ -175,7 +179,7 @@ Switch-OLED-WoA/
 
 - **最新（2026-12-19）**：根端口 5 `USB\VID_0000&PID_0002\4&355858D2&0&5` Problem 43 / `CM_PROB_FAILED_POST_START`；dock hub `USB\VID_057E&PID_200C\MSFT20FW1000` 仅 PHANTOM；无鼠标/键盘/U 盘 HID。
 - **UEFI U14**：pathmatch U14 `D7BF6FF9…` 已正常开机，但 `XuPads` 修改没有修好 hub；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；root-hub 重启一次、HDMI 拔掉冷启动、底座彻底断电冷启动均无效。
-- **下一步**：按 dock USB 审计报告先做 HOS 判定与 U7 L4T golden dump（含 UEFI Shell dump）；不要热插拔底座、不要反复 restart 根 hub；详见 `notes/dock-usb-audit-20261219.md`、`notes/dock-usb-20261219.md`。
+- **下一步**：按 dock USB 审计报告先做 HOS 判定与 U7 L4T golden dump（含 UEFI Shell dump）；进行 **USB hub** 测试时不要热插拔底座、不要反复 restart 根 hub；HDMI/DP 视频热插入已验证，详见 `notes/dock-hdmi-hotplug-20261220.md`、`notes/dock-usb-audit-20261219.md`、`notes/dock-usb-20261219.md`。
 - **历史记录**：`DockHubReady=1` 只表示 HubOn ACK，不代表 USB hub 枚举；`HubOn` 只在进入 `SwDockReady` 前发一次，Ready 阶段未必重发；1.0.0.25 曾加重发并后续加入 `HubResendForce` 测试，均未让 hub 枚举；`bm92_dock.h` 与 WinX 上游 HubOn/SwDockHub 状态机相同，无现成完整 dock 实现可复用。
 
 ### 4.3 直插 U盘（OTG）备注
@@ -194,7 +198,7 @@ Switch-OLED-WoA/
 - **pending 目标文件必须不存在**：`PendingFileRenameOperations` 中目标（如 `.old4`）已存在时整组改名会失败；应使用唯一目标名（`.old6`、`.old7`…）或先移走旧文件。
 - **switchbattery 是 PnP 驱动**：`sc stop switchbattery` 返回 1052；`pnputil /restart-device ACPI\SWOA0301` 曾挂起；离线换卡最稳。
 - **xHCI 重启**（`ACPI\PNP0D10`）可能挂起。
-- **底座不能热插拔**：测试底座必须**整机重启**（带 AC + HDMI + U盘）。
+- **USB hub 测试不要热插拔底座**：必须**整机重启**（带 AC + HDMI + U盘）；HDMI/DP 视频热插入已验证可用（见 `notes/dock-hdmi-hotplug-20261220.md`）。
 - **SSH 在 session 0**：`DisplaySwitch`/`SetDisplayConfig`/`SendKeys` 需要 console session 1（`launch1.ps1` + 计划任务）；`osenum.ps1` 的 apply V3 已成功（当前 1920×1080@60Hz）。
 - **不要**在 `open_port`（持有 `d->Gate`）里调用 `TgGpuPanelSetTargetActive(FALSE)`；build28/29 因此 BSOD（`VIDEO_SCHEDULER_INTERNAL_ERROR`）。
 
