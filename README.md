@@ -241,4 +241,5 @@ Switch-OLED-WoA/
 - [ ] 直插 U盘 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定；
 - [ ] 手柄滑轨 Joy-Con 直插；
 - [ ] 风扇真实温度接入；
+- [ ] 控制面板彩蛋（后期与性能优化一起）：识别 GPU；显示拓扑（内部 OLED + 底座 HDMI）；电源模式映射到 KMD `GpuDvfsMode`；不做其他 3D 功能；
 - [ ] 新 HDMI 显示器整屏蓝（独立问题，暂缓）；
