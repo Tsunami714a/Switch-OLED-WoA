@@ -513,7 +513,7 @@ namespace SwitchWOA
             catch (Exception ex) { Log("ERROR: ISO setup staging failed: " + ex.ToString()); return false; }
         }
 
-        public static bool Flash(int diskIndex, int winGB, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode)
+        public static bool Flash(int diskIndex, int winGB, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode, bool manualIso)
         {
             try
             {
@@ -554,7 +554,7 @@ namespace SwitchWOA
                 RunCmd("label " + fl + ": SWITCH SD >> \"" + LogFile + "\" 2>&1");
                 Log("FAT32 formatted");
 
-                bool isoSetup = imagePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && !skipWindows;
+                bool isoSetup = imagePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && !skipWindows && !manualIso;
                 bool ok;
                 if (isoSetup) ok = StageIsoSetup(fl, wl, imagePath, testMode, skipWindows);
                 else ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows, testMode);
@@ -566,7 +566,7 @@ namespace SwitchWOA
         }
 
         // Existing partitions: keep partition table, format only Windows partition, copy boot files, install.
-        public static bool FlashExisting(int diskIndex, PartitionInfo bootPart, PartitionInfo winPart, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode)
+        public static bool FlashExisting(int diskIndex, PartitionInfo bootPart, PartitionInfo winPart, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode, bool manualIso)
         {
             try
             {
@@ -581,7 +581,7 @@ namespace SwitchWOA
                 if (fl == wl) { Log("ERROR: boot and Windows letters collide"); return false; }
                 Log(string.Format("Existing partitions: boot={0}: (part {1}), Windows={2}: (part {3}); no repartition.", fl, bootPart.PartitionNumber, wl, winPart.PartitionNumber));
 
-                bool isoSetup = imagePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && !skipWindows;
+                bool isoSetup = imagePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && !skipWindows && !manualIso;
                 if (isoSetup)
                 {
                     Log("ISO setup mode: Windows Setup will format/install to " + wl + ":; no pre-format.");
@@ -605,7 +605,7 @@ namespace SwitchWOA
         public static int RunCli(string[] args, out int exitCode)
         {
             int disk = -1, gb = 256, imgIndex = 2;
-            bool allowFixed = false, yes = false, skipWindows = false, existing = false, testMode = true;
+            bool allowFixed = false, yes = false, skipWindows = false, existing = false, testMode = true, manualIso = false;
             string image = null, bootLetter = null, winLetter = null;
             for (int i = 0; i < args.Length; i++)
             {
@@ -620,6 +620,7 @@ namespace SwitchWOA
                 else if (args[i] == "--existing") existing = true;
                 else if (args[i] == "--no-test-mode") testMode = false;
                 else if (args[i] == "--test-mode") testMode = true;
+                else if (args[i] == "--manual") manualIso = true;
                 else if (args[i] == "--yes") yes = true;
             }
             if (disk < 0) { exitCode = 2; return 0; }
@@ -633,9 +634,9 @@ namespace SwitchWOA
                 PartitionInfo bp = parts.FirstOrDefault(delegate(PartitionInfo p) { return string.Equals(p.Letter, bootLetter, StringComparison.OrdinalIgnoreCase); });
                 PartitionInfo wp = parts.FirstOrDefault(delegate(PartitionInfo p) { return string.Equals(p.Letter, winLetter, StringComparison.OrdinalIgnoreCase); });
                 if (bp == null || wp == null) { Log("ERROR: selected partition letter not found on disk " + disk); exitCode = 2; return 0; }
-                ok = FlashExisting(disk, bp, wp, allowFixed, image, imgIndex, skipWindows, testMode);
+                ok = FlashExisting(disk, bp, wp, allowFixed, image, imgIndex, skipWindows, testMode, manualIso);
             }
-            else ok = Flash(disk, gb, allowFixed, image, imgIndex, skipWindows, testMode);
+            else ok = Flash(disk, gb, allowFixed, image, imgIndex, skipWindows, testMode, manualIso);
             exitCode = ok ? 0 : 1;
             return 0;
         }
@@ -861,8 +862,8 @@ namespace SwitchWOA
             FlasherCore.InitLog(Path.Combine(FlasherCore.BaseDir, fresh ? "flasher.log" : "flasher-existing.log"));
             Task<bool> t = Task.Factory.StartNew(delegate
             {
-                if (fresh) return FlasherCore.Flash(disk, gb, true, img, idx, false, testMode);
-                return FlasherCore.FlashExisting(disk, bp, wp, true, img, idx, false, testMode);
+                if (fresh) return FlasherCore.Flash(disk, gb, true, img, idx, false, testMode, false);
+                return FlasherCore.FlashExisting(disk, bp, wp, true, img, idx, false, testMode, false);
             });
             t.ContinueWith(delegate(Task<bool> done)
             {

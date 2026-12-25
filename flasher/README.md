@@ -44,6 +44,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 - `--image <wim/esd> --image-index N`：指定镜像和版本；默认 `payload/windows/install.wim` index 2。
 - `--allow-fixed`：允许非内存卡（仅 VHD/测试用；GUI 不会显示）。
 - `--no-test-mode`：关闭 testsigning/nointegritychecks（默认开启；`--test-mode` 可显式开启）。
+- `--manual`：ISO 也强制走手动 `wimlib apply`（不启动 WinPE Windows Setup）；用于 WinPE 看不到 SD 卡的场景（仍需离线/首次登录处理 Administrator 账户）。
 - 日志：`F:\switch-woa\build\flasher\flasher.log` 或 `flasher-cli.log`。
 
 ## 流程
@@ -66,6 +67,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 - **测试模式**：VHD 实测默认部署后 BCD `testsigning=Yes`、`nointegritychecks=Yes`；`--no-test-mode` 后两项为 `No`，`testmode.on/off` 标记与首次开机脚本逻辑一致。
 - **跳过 OOBE / APPX**：`autounattend.xml`（Panther + Sysprep）、`AutoAdminLogon`、`RunOnce SwitchWOAAppx` → `register-appx.ps1` 已实现；脚本通过 PowerShell 语法检查，未实机验证首次登录注册结果。
 - **ISO Windows Setup 流程**：VHD 现有分区模式已验证 staging（`autounattend.xml` XML 合法、InstallTo=disk0/part2、FirstLogon 驱动/Appx、specialize 测试模式、ISO BCD ramdisk=`boot.wim`、`$OEM$` 完整、clean bl33 在 `wp11`）；**尚未在 Switch 实机跑过 Windows Setup，也未验证 WinPE 对 SD 卡的识别**。若 WinPE 看不到 SD 卡或 Setup 不自动安装，需要回退到手动 apply/账户修复方案。
+- **实机 WinPE 结果**：Switch 上 WinPE 启动到了“选择要安装的驱动程序/缺少介质驱动程序”，看不到 SD 卡；检查 ISO 的 `boot.wim` 已包含默认 SD 驱动栈（`sdbus/sdport/sdstor`、`c_sdhost.inf`、`sdbus.inf`、`sdstor.inf` 及 DriverStore），所以不是缺默认驱动文件；是否因 Setup 不把 SD/可移动盘当安装目标或 WinPE PnP 未绑定，尚未确认。当前回退：`--manual` 手动 apply + 离线启用 Administrator/自动登录。
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。
