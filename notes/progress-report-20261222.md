@@ -133,6 +133,19 @@
 - 实测：x64 `d3d11-probe-x64.exe` 成功枚举 Tegra 适配器、`D3D11CreateDevice`（feature 0xb000）、创建 RT、Clear、Copy、Map 回读（`pixel 0000ffff`），退出 0；加载模块为转发器 + `TegraGpuD3DVk_arm64ec.DLL`；DWM 仍稳定加载转发器 + `TegraGpuD3DVk_arm64.DLL` + ARM64 `libvulkan_nouveau.dll`。
 - 尚未做：重启/冷启动验证、清理调试日志、固化进驱动 INF/安装器/一键刷机包。详见 `notes/arm64ec-umd-20261226.md`。
 
+### 无 Debug UEFI（已构建，2026-12-26）
+
+- 基于当前最新源码（ACPI SWOA/U14/backlight）在 `/home/builder/edk2xx` 重建 **RELEASE + `-D CLEAN_BOOT` + `GENFW_FLAGS=-z`**。
+- 去掉：EarlyMark 方块、SdMmc 诊断方块、串口 Debug（DebugLib/SerialPortLib 均 Null）、Debug PCD、PE Debug Data/路径/时间戳；模块大小不变。
+- FD `C91EAB8B…`，bl33 `6E8E1BD8…`；已放入刷机工具 payload 和 Switch `D:\wp11\bl33-clean-20261226.bin`；**未实机重启验证**，当前活动 bl33 未改。详见 `notes/uefi-clean-20261226.md`。
+
+### 一键刷机工具（VHD 冒烟通过，2026-12-26）
+
+- 位置：`F:\switch-woa\build\flasher\`（`SwitchWOAFlasher.exe` + `payload/`：clean UEFI、Hekate/EFI/wp11、Windows 11 Pro 23H2 WIM、全部当前驱动/EC UMD/VC 运行库、wimlib/fat32format、首次开机 SetupComplete 驱动安装脚本）。
+- 已实现：选盘、设置 Windows 分区大小、MBR `SWOA`、FAT32（fat32format 大分区）+ NTFS、复制启动文件、bcdedit 绑定、WIM apply、驱动/Setup 复制；GUI + CLI。
+- VHD 验证：140 GB/80 GB VHD 上分区/格式化/BCD/WIM apply 全部成功；`--skip-windows` 校验 clean bl33、BCD、setup payload；测试 VHD 已清理。
+- 未验证/限制：未在真实 Switch 整卡启动；首次开机 OOBE 与驱动安装脚本、clean UEFI 需实机验收；当前为全新刷写（会清空 emummc/Switch 数据），不含 Atmosphere/emuMMC。详见 `build/flasher/README.md`。
+
 ---
 
 ## 三、今天完成的工作

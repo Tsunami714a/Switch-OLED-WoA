@@ -29,6 +29,8 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > **2026-12-26 ARM64EC 更新**：x64 Direct3D11 已可通过 ARM64EC UMD 使用 GPU。`TegraGpuD3DVk.dll` 改为 ARM64X 纯转发器，分别转发到 ARM64（DWM）与 ARM64EC（x64 程序）payload；EC UMD 改用 `/MD` + ARM64X VC 运行库，并加载独立 `libvulkan_nouveau_ec.dll`。实测 `d3d11-probe-x64` 设备创建、清屏、回读全部成功；DWM 仍稳定使用 ARM64 UMD。详见 [`notes/arm64ec-umd-20261226.md`](notes/arm64ec-umd-20261226.md)。尚待：冷启动验证、清理调试日志、固化进驱动包/一键刷机工具。
 
+> **2026-12-26 收尾更新**：已构建无 Debug UEFI（RELEASE + CLEAN_BOOT + GenFw -z；FD `C91EAB8B…` / bl33 `6E8E1BD8…`，未实机重启验证）；一键刷机工具已做 VHD 冒烟（选卡、Windows 分区大小、MBR/FAT32/NTFS、BCD、Windows 11 23H2 WIM、驱动/EC/Setup payload）。工具在 `build/flasher/`；说明见 [`notes/uefi-clean-20261226.md`](notes/uefi-clean-20261226.md) 与 `build/flasher/README.md`。尚待实机整卡启动、OOBE/驱动首次安装验收。
+
 ## 项目目标
 
 本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：
