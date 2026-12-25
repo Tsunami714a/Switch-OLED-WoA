@@ -44,7 +44,7 @@
 | `switchbattery` | 1.0.0.31 测试版 | + swbatt v6 |
 | `switchfan` | 1.0.0.35 | 温控正常；面板调速可用 |
 | I2C1 / I2C2 | 1.0.0.14 | I2C5 暂缓，仍 1.0.0.8 |
-| SwitchCenter | 0.19.0 | 中文、自启、快捷方式、单实例 |
+| SwitchCenter | 0.19.0（`AAFAD6F4…`） | 中文、自启、快捷方式、单实例；已内置进刷机 payload |
 | UEFI（当前工作机） | `DF3FAC40…`（旧 UEFI，带调试输出/背光 PWM0 修复） | 活动 bl33 未替换；clean bl33 在 Switch `D:\wp11\bl33-clean-20261226.bin` |
 | clean UEFI | `6E8E1BD8…`（FD `C91EAB8B…`） | 已进刷机 payload；未实机重启验证 |
 | 一键刷机工具 | `F:\switch-woa\build\flasher\` | payload 含 clean UEFI、用户 ISO、驱动、EC、osenum、SwitchCenter |

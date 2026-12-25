@@ -145,7 +145,7 @@
 - 已实现：选盘、设置 Windows 分区大小、MBR `SWOA`、FAT32（fat32format 大分区）+ NTFS、复制启动文件、bcdedit 绑定、WIM apply、驱动/Setup 复制；GUI + CLI。
 - 2026-12-26 追加：GUI **只显示内存卡**（排除内置盘/移动硬盘）；新增 **使用现有分区（不重新分区）** 模式（选 FAT32 启动分区 + NTFS Windows 分区，只格式化 Windows 分区）；新增 **镜像选择**（WIM/ESD + 版本列表，默认自带 23H2 Pro）。
 - 2026-12-26 追加：镜像支持 **ISO**（自动挂载、读取 sources\install.wim/esd、复制 autounattend.xml）；默认镜像改用用户提供的 `Windows11-arm64.iso`；映射 `autounattend.xml` 到 Windows\Panther；增加首次登录 `RunOnce` 兜底 + `install.done` 幂等；**内置全部 osenum 底座脚本**（13 文件）到 `payload/setup/osenum/`，首次开机复制到 `C:\Users\Public\osenum` 并注册/启动 `OsEnumAutoDock`。
-- 2026-12-26 追加：**内置 SwitchCenter 控制面板**（从仓库最新源码重建，DLL `355D02A1…`，含中文/swrail/风扇设备修复；222.7 MB）到 `payload/setup/SwitchCenter/`；首次开机复制到 `C:\SwitchWOA\SwitchCenter`、HKLM Run 登录自启、公共桌面快捷方式、默认用户 Language=zh。
+- 2026-12-26 追加：**内置 SwitchCenter 控制面板**（已替换为卡上最新工作版 `AAFAD6F4…`，含中文/swrail/风扇设备修复；222.7 MB）到 `payload/setup/SwitchCenter/`；首次开机复制到 `C:\SwitchWOA\SwitchCenter`、HKLM Run 登录自启、公共桌面快捷方式、默认用户 Language=zh。
 - 2026-12-26 追加：刷机工具新增**默认开启测试模式**选项（GUI 复选框默认勾选；后端部署完镜像后显式写 BCD `testsigning`/`nointegritychecks`；`testmode.on/off` 标记；`--no-test-mode` 可关闭）；VHD 实测默认 `Yes/Yes`、关闭后 `No/No`。
 - VHD 验证：140 GB/80 GB VHD 上分区/格式化/BCD/WIM apply 全部成功；现有分区模式（20 GB FAT32 + 40 GB NTFS）不重新分区、仅格式化 Windows 分区并成功 apply Enterprise 镜像（`--image-index 1`）；`--skip-windows` 校验 clean bl33、BCD、setup payload；测试 VHD 已清理。
 - 未验证/限制：未在真实 Switch 整卡启动；首次开机 OOBE 与驱动安装脚本、clean UEFI 需实机验收；当前为全新刷写（会清空 emummc/Switch 数据），不含 Atmosphere/emuMMC。详见 `build/flasher/README.md`。

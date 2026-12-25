@@ -63,7 +63,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。
-- **SwitchCenter 内置**：`payload/setup/SwitchCenter/`（222.7 MB，261 文件）由仓库最新源码重建（DLL `355D02A1…`，含 `LangZh.cs` 中文、`swrail`、`Devices.cs` 的 `\\.\SwitchFanDriver` 修复）；首次开机复制到 `C:\SwitchWOA\SwitchCenter\`、注册 `HKLM\...\Run` 开机自启、创建公共桌面快捷方式；未实机验证。当前卡上最新 `AAFAD6F4…` 与仓库构建不一致，本包暂用仓库源码最新构建，后续可替换为卡上版本。
+- **SwitchCenter 内置**：`payload/setup/SwitchCenter/`（222.7 MB，261 文件）已更新为卡上最新工作版（`SwitchCenter-backup-20261222-162959`，DLL `AAFAD6F4…`，含 `LangZh.cs` 中文、`swrail`、`Devices.cs` 的 `\\.\SwitchFanDriver` 修复）；首次开机复制到 `C:\SwitchWOA\SwitchCenter\`、注册 `HKLM\...\Run` 开机自启、创建公共桌面快捷方式；未实机验证。
 - 测试 VHD 已卸载/删除；日志在 `test-logs/`。
 
 ## 尚未验证 / 限制
