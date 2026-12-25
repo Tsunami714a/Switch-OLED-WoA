@@ -1,5 +1,7 @@
 # 底座 USB hub 不枚举排查（dock-usb）
 
+> **状态更正（2026-12-26 复核）**：这是 2026-12-17 夜的失败路径记录。底座 USB hub（键鼠/U盘）与直插 USB-C OTG 后续均已按用户实机确认可用；下文“不枚举 / 失败”等是历史现象，不代表当前状态。当前以 [`STATUS.md`](../STATUS.md) 为准。
+
 日期：2026-12-17 夜
 范围：`F:\switch-woa\build\switchbatt-test\switchbattery.c`、`bm92_dock.h`、WinX 上游 `11f0045`/`c029710`、USB 拓扑与历史会话。
 约束：本轮只读（SSH 查询、读代码/注册表/会话日志），未重启 Switch、未改卡、未替换驱动、未 pnputil/restart-device。当前实机是 **U盘直插、无底座**，所以实机 `Dock*` 值大多是 1.0.0.19 那次底座的残留；结论主要靠历史会话中的底座轮次。

@@ -1,5 +1,7 @@
 # UEFI `XuPads` U14 补丁（待审查，未构建/未刷）
 
+> **状态更正（2026-12-26 复核）**：本文件是 2026-12-19 的历史审查稿，其中 hub 在 `GET_DESCRIPTOR` 失败是当时现场；后续底座 USB hub（键鼠/U盘）与直插 USB-C OTG 均已按用户实机确认可用。当前以 [`STATUS.md`](../STATUS.md) 为准。
+
 日期：2026-12-19。依据：`notes/dock-usb-findings.md` §7、§9.4、U14；当前 USB 现场（根端口 5 的 hub 在 `GET_DESCRIPTOR` 失败、`VID_0000&PID_0002` Problem 43）。
 
 **状态：已在本地改过的 UEFI 源码上应用并生成 diff，未编译、未部署、未刷 UEFI。** 需要审查、构建、备份原 UEFI 后再决定。

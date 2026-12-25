@@ -1,5 +1,7 @@
 # Switch OLED 底座（Dock）问题排查报告（供审查）
 
+> **状态更正（2026-12-26 复核）**：底座 USB hub（键鼠/U盘）与直插 USB-C OTG 后续均已按用户实机确认可用；下文 OTG/port power 的 `pending`、未验证等均为 2026-12-17 当时历史。当前以 [`STATUS.md`](../STATUS.md) 为准。
+
 > 本报告是 2026-12-17 的历史排查记录；后续审计与当前状态见 `notes/dock-usb-20261219.md`、`STATUS.md`。
 
 > **2026-12-20 进一步观察**：06:23 在 `auto_dock` 任务窗口内热插入成功切到外屏；之后两次重复插拔（任务已结束）没有自动重切（07:14 `DockSelected=0`、`DockLinkTrained=0`）。因此，本报告“底座不能热插拔”对“无脚本/重复自动热插拔”仍然成立；显示链路可在脚本选中 target 后工作。USB hub 热插拔仍不工作。见 `notes/dock-hdmi-hotplug-20261220.md`。

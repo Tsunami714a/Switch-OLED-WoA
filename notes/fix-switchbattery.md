@@ -1,5 +1,7 @@
 # switchbattery 1.0.0.27 / 1.0.0.28 修复说明（USB/HubOn + PD/I2C + DpAlt + 双 Battery）
 
+> **状态更正（2026-12-26 复核）**：本文件中的 USB hub 不枚举、OTG 供电待验证等，是 1.0.0.26–1.0.0.30 阶段的历史记录。最终底座 USB hub（键鼠/U盘）与直插 USB-C OTG 已按用户实机确认可用；当前状态以 [`STATUS.md`](../STATUS.md) 为准。
+
 > **后续更新**：本文件主要记录 1.0.0.26–1.0.0.30 阶段；当前运行时为 switchbattery 1.0.0.31 测试版、UEFI pathmatch U14、KMD 39.30，最新状态见 `notes/dock-usb-20261219.md`、`STATUS.md`。
 
 - 日期：2026-12-18；执行：audit-dock-usb（task-10）

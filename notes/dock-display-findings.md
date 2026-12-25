@@ -1,5 +1,7 @@
 # Dock 外接显示（PHLC39E / 24E2G2200）未被 Windows 激活：排查结论
 
+> **状态更正（2026-12-26 复核）**：底座 USB hub（键鼠/U盘）与直插 USB-C OTG 后续均已按用户实机确认可用；底座视频输出与实时热插拔也已解决。下文是当时的外接显示排查，不代表当前状态。当前以 [`STATUS.md`](../STATUS.md) 为准。
+
 任务：task-2（dock-display 独立审计）。日期：2026-12-17。
 运行环境：KMD build37 `E70078AB`（ImagePath `tegragpurender_v232.sys`），`switchbattery` 1.0.0.23。
 约束：只读排查；未改源码/未改卡/未重启 Switch。本文只写结论与补丁方案。

@@ -1,5 +1,7 @@
 # 手柄驱动研究（以 L4T 为参考）
 
+> **状态更正（2026-12-26 复核）**：底座 USB hub（键鼠/U盘）与直插 USB-C OTG（U盘）均已按用户实机确认可用，hub 正常。下文涉及 xHCI/OTG“仍未打通”、直插 U 盘“仍未通”、底座 USB hub“不能热插拔”等说法，均为 2026-12-22 之前的历史记录，不代表当前结论。当前状态以 [`STATUS.md`](../STATUS.md) 为准。
+
 > 范围：Switch OLED (Tegra X1+/T210B01, Aula) Windows 11 ARM64。  
 > 只读研究；未改系统/驱动/卡，未重启、未热插拔、未 push。  
 > 结论：**当前 Windows 没有 Joy-Con / Pro Controller 的游戏手柄 HID 支持**；蓝牙射频与 BthMini 传输已经打通，但配对/ACL 与 Nintendo HID 协议栈缺失；OLED 掌机滑轨（左/右 Joy-Con over SIO/UART）也没有驱动。L4T 4.9.140 的参考实现是 `hid-nintendo`（BT/USB，内建）+ `joycon-serdev`（滑轨/Lite，模块）+ `joycond`（uinput 合并左右 Joy-Con）。

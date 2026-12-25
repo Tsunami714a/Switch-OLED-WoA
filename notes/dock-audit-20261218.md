@@ -1,5 +1,7 @@
 # Switch OLED (T210B01) Windows-on-ARM: dock bring-up code and evidence audit
 
+> **状态更正（2026-12-26 复核）**：底座 USB hub（键鼠/U盘）与直插 USB-C OTG 后续均已按用户实机确认可用；下文的枚举失败与证据均为历史审计，不代表当前状态。当前以 [`STATUS.md`](../STATUS.md) 为准。
+
 > 历史英文审计原文（2026-12-18）；对应中文记录见 `notes/dock-status-20261217.md`、`notes/dock-usb-findings.md` 等，当前状态见 `STATUS.md`。
 
 - **Date:** 2026-12-18
