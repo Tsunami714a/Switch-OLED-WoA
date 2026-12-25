@@ -1,6 +1,6 @@
 # Switch OLED · Windows 11 ARM64 一键刷机工具
 
-本目录是 Flasher 源码与说明；完整可执行产物和 payload 在本地 `F:\switch-woa\build\flasher\`，不随仓库分发。当前版本与总体状态以仓库根目录 [`STATUS.md`](../STATUS.md) 为准。
+本目录是 Flasher 源码与说明；完整可执行产物和 payload 在本地 `F:\switch-woa\build\flasher\`。首个公开版本 **v0.1.0** 可从 [GitHub Releases](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/tag/v0.1.0) 下载。当前版本与总体状态以仓库根目录 [`STATUS.md`](../STATUS.md) 为准。
 
 ```text
 SwitchWOAFlasher.exe           WinForms GUI，需要管理员权限
@@ -67,11 +67,12 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 
 ### 真实 Switch（2026-12-26）
 
+- **最终版全新刷机**：用户确认已用最终发布版执行全新刷机（非旧快照），据此发布 `v0.1.0`。
 - **驱动清单**：用户实机确认清单内驱动均正常，包括触摸、USB、GPU、WiFi、蓝牙、音频、电池、风扇、SwitchCenter 等。
 - **GPU Code 43**：最终 payload KMD `0.1.0.227` 仍带 native start gate；恢复 `AllowNativeBoot` 后实测 `Status=OK / Problem=0`，`ResourceStatus/HardwareStatus/PanelStatus/StartGateStatus=0`，频率 729,600 kHz。
 - **WiFi/XUSB**：间歇失败根因是 UEFI `WpSupply()` 假定 SD3 已配成 1.8 V。最终 UEFI 在需要时显式设 `0x19=0x60`、normal mode 回读验证；实机 `SWOA0D01` OK、`switchwifi=Running`、取得 DHCP，`ACPI\PNP0D10\0` USB3 主机控制器与 Root Hub 均 OK。详见 [`../notes/uefi-sd3-rail-20261226.md`](../notes/uefi-sd3-rail-20261226.md)。
 - **最终 UEFI**：bl33 `36851290888B007BB35E04F390DAB40C0A4441D12A5A0F8C9E1FDD831E231BCF`（923,568 B）；旧 clean `6E8E…` 仅回滚。
-- **验证边界**：实际卡验收了最终驱动/脚本/UEFI 组合；**最终快照尚未再用空卡从零完整跑一次 GUI 一键刷机**。下一次全新刷卡时查看 `install.log`、`firstboot*.log`、`appx.log` 并复测 WiFi/XUSB/GPU。
+- **验证记录**：在同一实机验证最终驱动/脚本/UEFI 组合后，用户又用最终发布版完成了一次全新刷机；发布前建议保留 `install.log`、`firstboot*.log`、`appx.log` 便于复查。
 
 ### VHD / 静态验证（12/25–12/26）
 
@@ -82,6 +83,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 ## 限制与安全提醒
 
 - 全新刷机会清空整卡（包括 Switch 游戏/emuMMC）；先备份。当前 payload 不带 Atmosphere/emuMMC，只带 Hekate/EFI/wp11 启动链。
+- **公开发布包不包含 Microsoft Windows ISO**（避免再分发微软镜像）：请自备合法的 Windows 11 ARM64 镜像，在 GUI 点“选择镜像…”；精简 ISO 通常只有一个 Pro 版本，Flasher 会自动选择 index。
 - 磁盘列表按物理盘显示；务必按型号/容量确认。避免把内置非系统盘当目标。
 - 精简 ISO 只有 index 1；显式 `--image-index` 必须是镜像中存在的版本。
 - 当前 UEFI 已含 SD3 修复；不要把旧 clean `6E8E…` 当 WiFi 稳定版用于生产。

@@ -1,13 +1,13 @@
 # 状态快照 — 2026-12-26
 
 > 当前状态以本文件为准；历史排查过程、旧版本数字与失败路径保留在 [`notes/`](notes/) 中。  
-> 最近更新：底座 USB、直插 OTG、1080p 冷启动、Joy-Con 手柄滑轨已按用户确认解决；底座视频实时热插拔已完成；一键刷机工具已在真实 Switch 上完成首次开机与驱动验收，GPU Code 43 与 WiFi/XUSB 间歇失败均已修复并固化进 payload。最终 payload 尚未再从零整卡刷写复测。
+> 最近更新：底座 USB、直插 OTG、1080p 冷启动、Joy-Con 手柄滑轨已按用户确认解决；底座视频实时热插拔已完成；一键刷机工具最终版已由用户确认完成全新刷机，GPU Code 43 与 WiFi/XUSB 间歇失败均已修复并固化进 payload；首个公开版本 `v0.1.0` 已发布。
 
 ## 0. 一句话
 
 - **掌机模式**：开机进桌面、GPU/TDR、60 FPS、电池/充电、触摸、音频、WiFi/蓝牙、Joy-Con 滑轨、风扇温控、SwitchCenter 中文面板均为可用状态。
 - **底座模式**：HDMI 1920×1080@60、底座 USB（hub/键鼠/U盘）、直插 OTG、1080p 冷启动、视频实时热插拔/自动切屏均已解决（USB/OTG/冷启动按用户确认）。
-- **收尾工作**：一键刷机工具（含 SD3 修复的 clean UEFI + 驱动 + 脚本 + 面板 + 用户 ISO）已实机验收驱动/GPU/WiFi/XUSB；最终 payload 已同步，建议在下一张卡上再做一次全新 GUI 整卡复测。
+- **收尾工作**：一键刷机工具（含 SD3 修复的 clean UEFI + 驱动 + 脚本 + 面板）已实机验收驱动/GPU/WiFi/XUSB；用户已用最终版完成全新刷机，`v0.1.0` 公开。公开发布包不含 Microsoft Windows ISO，需自备镜像。
 - **暂缓/已知**：亮度调光（UEFI PWM0 修复已进最终 clean UEFI，未验证）、I2C5、电源键、RTC、传感器、Extend 双屏、新 HDMI 显示器整屏蓝（独立问题）；原版经典 NVCP 的完整功能已判定不可行，只有未实现的有限用户态兼容桥研究方向。
 
 ## 0.1 功能状态
@@ -27,7 +27,7 @@
 | SwitchCenter 控制面板 | ✅ 可用 | 0.19.0 中文；已移除“驱动”父级页；登录自启、桌面快捷方式、单实例唤醒、风扇调节均验证；最终实机验证版本 DLL `AAFAD6F4…` |
 | ARM64EC（x64 D3D11） | ✅ 可用 | ARM64X 转发器 + ARM64EC UMD；37 PASS；见 [`notes/arm64ec-umd-20261226.md`](notes/arm64ec-umd-20261226.md) |
 | 无 Debug UEFI + SD3 修复 | ✅ 实机通过 | FD `B61556B1…` / bl33 `36851290…`；在原 clean `6E8E…` 上仅改 `WpSupply()`：需要时初始化并回读 SD3 1.8 V/normal；修复 WiFi 与 XUSB；见 [`notes/uefi-sd3-rail-20261226.md`](notes/uefi-sd3-rail-20261226.md) |
-| 一键刷机工具 | ✅ 实机验证，最终 payload 待从零整卡复测 | 真实 Switch 已验收驱动、GPU、WiFi、XUSB；payload 已含 SD3 修复 UEFI、AllowNativeBoot、WiFi 固件、swbatt v6、firstboot-wait、完整 UMD；VHD 完整 WIM apply 通过；见 `build/flasher/README.md` |
+| 一键刷机工具 | ✅ 实机验证，`v0.1.0` 已发布 | 用户确认最终版全新刷机；真实 Switch 已验收驱动、GPU、WiFi、XUSB；payload 含 SD3 修复 UEFI、AllowNativeBoot、WiFi 固件、swbatt v6、firstboot-wait、完整 UMD；VHD 完整 WIM apply 通过；见 `flasher/README.md` |
 | 亮度调光 | ⏸ 暂缓 | 面板滑块可调但物理不调光；根因：旧 UEFI 未做背光 PWM0 路由；clean UEFI 已含 `BacklightPwmStart()`，未实机验证 |
 | I2C5、电源键、RTC、传感器 | ⏸ 暂缓 | 12/25 决定先放放；I2C5 仍 1.0.0.8，电源键 FAILED_START，RTC 首读失败，ALS/IMU 无数据 |
 | 新 HDMI 显示器整屏蓝 | ⏸ 独立遗留 | 换 720p/1080p 仍蓝；OS 截图正常；属显示器/EDID/线材/口独立问题 |

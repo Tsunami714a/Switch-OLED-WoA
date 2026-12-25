@@ -15,7 +15,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 - UEFI：带 **SD3 共享 1.8 V 轨修复**的 clean 固件，bl33 `36851290888B007BB35E04F390DAB40C0A4441D12A5A0F8C9E1FDD831E231BCF`（923,568 B）。
 - 掌机：GPU/60 FPS 桌面、触摸、电池与充电、风扇、音频、蓝牙、WiFi、Joy-Con 滑轨、SwitchCenter 中文面板均可用。
 - 底座：HDMI 1920×1080@60、USB hub/键鼠/U 盘、直插 OTG、1080p 冷启动、视频实时热插拔/自动切屏均已解决。
-- 一键刷机工具：实机验收了驱动、GPU、WiFi、XUSB；最终 payload 已同步同一组合，**尚未再用一张空卡从零完整刷写复测**。
+- 一键刷机工具：最终 payload 已由用户确认**完成一次全新刷机**；此前同一组合已实机验收驱动、GPU、WiFi 与 XUSB。首个公开发布为 [`v0.1.0`](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/tag/v0.1.0)。
 
 ### 2026-12-26 两个关键修复
 
