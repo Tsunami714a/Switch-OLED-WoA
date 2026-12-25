@@ -1,6 +1,6 @@
 # Switch OLED WoA 项目进度报告
 
-**日期**：2026-12-25（同步到仓库版；实机状态以 2026-12-22 16:44 采样为准，12/25 未做新采样）  
+**日期**：2026-12-26（同步到仓库版；实时热插拔已完成并实测；经典 NVCP 实验结论已记录）  
 **对象**：用户与仓库读者（已脱敏）  
 **状态**：功能开发进入尾声，当前在“收尾 / 验收”阶段。
 
@@ -10,14 +10,15 @@
 
 掌机日用基线（开机、GPU/60FPS、电池/充电、音频、WiFi、蓝牙、触控、Joy-Con 热插拔、风扇温控、CPU 配置、面板中文/自启）已基本达成；底座 HDMI 1080p、底座 USB、OTG 直插、冷启动按你的确认也已可用。
 
-现在主要剩两块：
+**已完成的主功能**：底座视频实时热插拔检测 / 自动切屏（12/26 已在 Switch 上实测，用户确认可用）。
 
-1. **底座视频实时热插拔检测 / 自动切屏**（唯一功能主线）；
-2. **最终回归 / 文档 / 发布**。
+**下一个目标**：一键刷机工具（内置 UEFI + 全部驱动、可设置 Windows 分区大小、选内存卡后自动刷系统与驱动）；之后做最终回归 / 发布。
+
+**已验证不可行**：经典 NVIDIA 控制面板（391.35 旧版）需要 NVIDIA 显示驱动栈；仅靠安装 + 改设备标记无法让运行时正常工作。
 
 **可放缓 / 暂缓**：亮度（12/25 用户决定先放放）、I2C5、电源键、RTC、传感器（传感器可有可无，电源键可放缓）。
 
-之后就是全面回归、更新文档、提交发布。
+之后就是一键刷机工具、全面回归、更新文档、提交发布。
 
 ---
 
@@ -101,6 +102,32 @@
 
 ---
 
+## 二·续、2026-12-26 更新
+
+### 实时热插拔（已上线 / 实测）
+
+- `run_auto_dock.ps1` 改为常驻 watcher；`osenum.ps1` 增加 `-Fast`；`install-autodock.ps1` 重装时清理旧 watcher。
+- 插入/重插：底座在线（`DockDpUp=1` 且 `DockHpd/DockOnline/DockConnected` 任一为 1）稳定 0.25 s → apply；显示器休眠（HPD=0，online/connected=1）也会 apply，不再强制开关显示器。
+- 拔出：DpUp/online/connected 掉 1.5 s → revert。
+- 实测日志（2026-12-26 02:45–02:47）：首次切换 2.93 s；拔出后 revert 5.33 s（含 KMD 残留/保存配置恢复）；重插后 HPD 边沿 → selected 4.41 s。
+- 用户确认热插拔可用；`auto_dock.log` 保留在 Switch `C:\Users\Public\osenum\`。
+
+### 经典 NVIDIA 控制面板实验（A 路线，已判定不可行）
+
+- 使用 NVIDIA 391.35 官方包内的 NVCP 8.1.940（x64，NVIDIA 有效签名）；直接运行在 `NVCPL.DLL` 0x6f8af 崩溃（0xC0000005）。
+- 给 GPU 加假 `PCI\VEN_10DE&CC_0300/0302`（HardwareID/CompatibleIDs）：安装器遥测能看到 GPU，但 `BuildSelectedItemsFromDrivers` 仍跳过 `ACPI\SWOA0F01\0`，安装失败 0xe0e00052。
+- 进一步绕过安装器：删除 `!INSTALL`/决定文件列表/依赖驱动的 NVI 阶段，手工补齐 Display/System32 DLL，安装器最终 `exit 0`、`Display.ControlPanel installResult=1`；NVCP 客户端、Display DLL、System32 DLL、部分注册表已装入。
+- 运行时崩溃链：0x6f8af（日志全局空）→ 补丁绕过 → 0x1ee432（COM 接口空）→ 补丁绕过 → 0x2252ae（`NvCpl`/`NvXDBat` 接口空）。加载了 `nvxdbat.dll`/`nvxdplcy.dll`，但没有 `nvapi64`/`nvsvc`/`nvlddmkm`。
+- 结论：**安装器和前两个空指针可以骗过；第三个开始需要真实 NVIDIA 显示驱动/COM/NVAPI 对象**。继续只能伪造整层驱动接口，性价比低。
+- 现场已清理：`Program Files\NVIDIA Corporation`、`HKLM\SOFTWARE\NVIDIA Corporation`、CLSID、`System32` 新增 nv* 文件、打过补丁的 `NVCPL.DLL` 全部删除；GPU `HardwareID/CompatibleIDs` 已还原，`ACPI\SWOA0F01` 为 OK。
+
+### 其他
+
+- 热插拔后出现“未知 USB 设备”：定位为底座内部 `USB 10/100/1000 LAN`（057E:201B，无驱动）与 `Billboard Device`（057E:200A，WINUSB 启动失败）；hub `057E:200C` 正常。按用户决定不处理网口。
+- 测试文件：`C:\Users\Public\nvcp391`（247 MB）和 `D:\wp11\nvcp-*` / `nvcp-installed-*` 日志保留，可后续清理。
+
+---
+
 ## 三、今天完成的工作
 
 1. **SwitchCenter 汉化**：日/英/中三语，注册表 `Language=zh`；335 条中文词典，全部动态文案已补齐。
@@ -135,7 +162,7 @@
 3. 面板亮度：**12/25 用户决定先放放**；UEFI 背光 PWM0 修复已部署，但未做重启验证；风扇转速调节按用户确认可用。
 4. 文档同步：本报告与 12/22 的 notes 已写入仓库；`README.md` / `STATUS.md` 顶部已加最新进度入口（详细历史快照保留）。
 
-### 4.2 唯一剩余主功能：底座视频实时热插拔检测
+### 4.2 已完成：底座视频实时热插拔检测
 
 现状：`OsEnumAutoDock` 只在登录时跑一次，任务窗口外重复插拔不会自动重切。
 
@@ -144,8 +171,16 @@
 - 插入底座/HDMI → 自动切外屏（当前 1920×1080@60）；
 - 拔出 → 自动切回内屏；
 - 处理电视开关、重复插拔、底座进出、冷启动；
-- 用 SwitchCenter 托盘常驻或独立常驻进程，替代一次性脚本；
-- 验收：热插拔、热拔出、冷启动带底座、电视关开。
+- 已用常驻 `run_auto_dock.ps1` + `osenum.ps1 -Fast` 实现；用户实测可用；
+- 显示器休眠（HPD=0）时靠 `Online/Connected` 保持外屏并尝试 apply 唤醒，不再强制开关显示器。
+
+### 4.5 下一目标：一键刷机工具
+
+- 内置 UEFI（`bl33`/引导文件）和我们的全部驱动包；
+- 可设置 Windows 分区大小；
+- 点选目标 SD 卡后，自动完成分区、写入 Windows 系统、写入 UEFI/驱动/工具；
+- 需要防误刷（只允许可移动磁盘、二次确认、显示容量/型号）；
+- 完成后进入最终回归与发布。
 
 ### 4.3 最终验收与发布
 
@@ -192,4 +227,6 @@
 - `notes/acpi-swoa-enable-20261222.md` — ACPI 节点补齐
 - `notes/driver-gap-20261222.md` — 驱动差距对比
 - `notes/swrail-merge-20261222.md` — swrail 合并与验证
-- `notes/progress-report-20261222.md` — 本报告（2026-12-25 同步版）
+- `notes/realtime-autodock-20261225.md` — 实时热插拔实现/实测记录
+- `notes/nvcp-20261226.md` — 经典 NVCP 391.35 实验记录（不可行结论）
+- `notes/progress-report-20261222.md` — 本报告（2026-12-26 同步版）
