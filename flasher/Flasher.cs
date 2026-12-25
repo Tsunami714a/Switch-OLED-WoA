@@ -57,7 +57,14 @@ namespace SwitchWOA
     {
         public static string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         public static string PayloadDir { get { return Path.Combine(BaseDir, "payload"); } }
-        public static string DefaultImage { get { return Path.Combine(PayloadDir, "windows", "install.wim"); } }
+        public static string DefaultImage
+        {
+            get
+            {
+                string iso = Path.Combine(PayloadDir, "windows", "Windows11-arm64.iso");
+                return File.Exists(iso) ? iso : Path.Combine(PayloadDir, "windows", "install.wim");
+            }
+        }
         public static string LogFile = Path.Combine(BaseDir, "flasher.log");
         public static Action<string> Sink;
 
@@ -165,6 +172,8 @@ namespace SwitchWOA
             List<WimImage> list = new List<WimImage>();
             try
             {
+                string unattend;
+                path = ResolveImage(path, out unattend);
                 string wimlib = Path.Combine(PayloadDir, "tools", "wimlib-imagex.exe");
                 ProcessStartInfo psi = new ProcessStartInfo(wimlib, "info \"" + path + "\"");
                 psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
@@ -249,11 +258,77 @@ namespace SwitchWOA
             }
         }
 
+        public static string RunCapture(string exe, string args)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(exe, args);
+                psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WindowStyle = ProcessWindowStyle.Hidden;
+                psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+                using (Process p = Process.Start(psi))
+                {
+                    string o = p.StandardOutput.ReadToEnd();
+                    string e = p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    return (o + "\n" + e).Trim();
+                }
+            }
+            catch { return ""; }
+        }
+
+        public static string EnsureIsoMounted(string isoPath)
+        {
+            string esc = isoPath.Replace("'", "''");
+            string ps = "$p='" + esc + "'; $i=Get-DiskImage -ImagePath $p -ErrorAction SilentlyContinue; if(-not $i -or -not $i.Attached){ Mount-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Milliseconds 1500 }; $v=Get-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object -First 1; if($v){ $v.DriveLetter }";
+            string outTxt = RunCapture("powershell.exe", "-NoProfile -Command \"" + ps + "\"");
+            foreach (string raw in outTxt.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.Length == 1 && char.IsLetter(line[0])) return line;
+            }
+            throw new Exception("无法挂载/读取 ISO：" + isoPath);
+        }
+
+        // Returns the actual WIM/ESD path (mounting an ISO if needed) and an optional autounattend.xml.
+        public static string ResolveImage(string source, out string unattendPath)
+        {
+            unattendPath = null;
+            if (string.IsNullOrEmpty(source)) source = DefaultImage;
+            if (source.EndsWith(".iso", StringComparison.OrdinalIgnoreCase))
+            {
+                string letter = EnsureIsoMounted(source);
+                string root = letter + ":\\";
+                string[] cands = new string[] { "sources\\install.wim", "sources\\install.esd", "sources\\install.swm" };
+                string actual = null;
+                foreach (string c in cands) { string p = Path.Combine(root, c); if (File.Exists(p)) { actual = p; break; } }
+                if (actual == null) throw new Exception("ISO 内未找到 sources\\install.wim / install.esd：" + source);
+                string u = Path.Combine(root, "autounattend.xml");
+                if (File.Exists(u)) unattendPath = u;
+                Log("ISO mounted: " + letter + ": -> " + actual + (unattendPath != null ? " (autounattend.xml)" : ""));
+                return actual;
+            }
+            string dir = Path.GetDirectoryName(source);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                string u = Path.Combine(dir, "autounattend.xml");
+                if (File.Exists(u)) unattendPath = u;
+            }
+            return source;
+        }
+
         public static void CopyDir(string src, string dst)
         {
             Directory.CreateDirectory(dst);
             foreach (string f in Directory.GetFiles(src))
-                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+            {
+                string d = Path.Combine(dst, Path.GetFileName(f));
+                if (File.Exists(d))
+                {
+                    try { File.SetAttributes(d, FileAttributes.Normal); } catch { }
+                    try { File.Delete(d); } catch { }
+                }
+                File.Copy(f, d, true);
+            }
             foreach (string d in Directory.GetDirectories(src))
                 CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
         }
@@ -273,6 +348,10 @@ namespace SwitchWOA
 
         private static bool InstallCommon(string fl, string wl, string imagePath, int imageIndex, bool skipWindows)
         {
+            string actualImage = null, unattendPath = null;
+            try { actualImage = ResolveImage(imagePath, out unattendPath); }
+            catch (Exception ex) { Log("ERROR: " + ex.Message); return false; }
+
             // Boot payload.
             Log("Copying boot payload ...");
             CopyDir(Path.Combine(PayloadDir, "boot"), fl + ":\\");
@@ -289,15 +368,22 @@ namespace SwitchWOA
             Log("BCD updated");
 
             // Windows image.
-            if (!File.Exists(imagePath)) { Log("ERROR: image not found: " + imagePath); return false; }
+            if (!File.Exists(actualImage)) { Log("ERROR: image not found: " + actualImage); return false; }
             if (!skipWindows)
             {
                 string wimlib = Path.Combine(PayloadDir, "tools", "wimlib-imagex.exe");
-                Log("Applying Windows image " + imagePath + " index " + imageIndex + " (this can take several minutes) ...");
-                int wrc = RunExe(wimlib, "apply \"" + imagePath + "\" " + imageIndex + " " + wl + ":\\", Path.Combine(PayloadDir, "tools"));
+                Log("Applying Windows image " + actualImage + " index " + imageIndex + " (this can take several minutes) ...");
+                int wrc = RunExe(wimlib, "apply \"" + actualImage + "\" " + imageIndex + " " + wl + ":\\", Path.Combine(PayloadDir, "tools"));
                 if (wrc != 0) { Log("ERROR: wimlib apply failed; exit=" + wrc); return false; }
                 if (!File.Exists(wl + ":\\Windows\\System32\\winload.efi")) { Log("ERROR: Windows image apply did not produce winload.efi"); return false; }
                 Log("Windows image applied");
+
+                if (!string.IsNullOrEmpty(unattendPath) && File.Exists(unattendPath))
+                {
+                    Directory.CreateDirectory(wl + ":\\Windows\\Panther");
+                    File.Copy(unattendPath, wl + ":\\Windows\\Panther\\unattend.xml", true);
+                    Log("autounattend.xml copied to Windows\\Panther");
+                }
             }
             else Log("SKIP Windows image apply (test mode)");
 
@@ -312,6 +398,24 @@ namespace SwitchWOA
                 "Log: C:\\Windows\\Setup\\Scripts\\install.log\r\n" +
                 "After first logon, reboot once so the GPU driver can start.\r\n", Encoding.UTF8);
             Log("Driver setup payload copied");
+
+            // Guarantee driver installation at first logon even if unattend skips SetupComplete.cmd.
+            if (!skipWindows)
+            {
+                string soft = wl + ":\\Windows\\System32\\config\\SOFTWARE";
+                if (File.Exists(soft))
+                {
+                    int l1 = RunExe("reg.exe", "load HKLM\\SWOA_FLASH_SW \"" + soft + "\"", null);
+                    if (l1 == 0)
+                    {
+                        string cmd = "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Windows\\Setup\\Scripts\\setup-drivers.ps1";
+                        RunExe("reg.exe", "add HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v SwitchWOADrivers /t REG_SZ /d \"" + cmd + "\" /f", null);
+                        RunExe("reg.exe", "unload HKLM\\SWOA_FLASH_SW", null);
+                        Log("RunOnce driver setup registered");
+                    }
+                    else Log("WARN: could not load offline SOFTWARE hive; relying on SetupComplete.cmd");
+                }
+            }
             return true;
         }
 
@@ -462,7 +566,7 @@ namespace SwitchWOA
             Controls.Add(title);
 
             Label sub = new Label();
-            sub.Text = "只显示内存卡；支持全新分区，或使用已有 FAT32 启动分区 + NTFS Windows 分区；支持选择 WIM/ESD 镜像。";
+            sub.Text = "只显示内存卡；支持全新分区，或使用已有 FAT32 启动分区 + NTFS Windows 分区；支持选择 ISO/WIM/ESD 镜像。";
             sub.ForeColor = Color.DimGray;
             sub.SetBounds(22, 43, 700, 20);
             Controls.Add(sub);
@@ -545,13 +649,13 @@ namespace SwitchWOA
         {
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
-                dlg.Title = "选择 Windows 镜像（WIM / ESD）";
-                dlg.Filter = "Windows 镜像 (*.wim;*.esd)|*.wim;*.esd|所有文件 (*.*)|*.*";
+                dlg.Title = "选择 Windows 镜像（ISO / WIM / ESD）";
+                dlg.Filter = "Windows 镜像 (*.iso;*.wim;*.esd)|*.iso;*.wim;*.esd|ISO 镜像 (*.iso)|*.iso|WIM/ESD (*.wim;*.esd)|*.wim;*.esd|所有文件 (*.*)|*.*";
                 dlg.InitialDirectory = Path.Combine(FlasherCore.PayloadDir, "windows");
                 if (dlg.ShowDialog() == DialogResult.OK)
                 {
                     List<WimImage> images = FlasherCore.ListWimImages(dlg.FileName);
-                    if (images.Count == 0) { MessageBox.Show("无法读取镜像信息（需要 WIM/ESD，且 wimlib 支持）：\r\n" + dlg.FileName, "镜像错误", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+                    if (images.Count == 0) { MessageBox.Show("无法读取镜像信息（需要 ISO/WIM/ESD，且 wimlib 支持）：\r\n" + dlg.FileName, "镜像错误", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
                     imagePath = dlg.FileName;
                     LoadImages();
                 }

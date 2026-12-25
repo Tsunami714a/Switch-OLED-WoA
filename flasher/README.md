@@ -7,8 +7,8 @@ SwitchWOAFlasher.exe          # WinForms GUI，需管理员权限
 Flasher.cs / app.manifest     # 源码/清单
 payload/
   boot/                       # Hekate / EFI / wp11（含 clean bl33）/ Switch 启动文件
-  windows/install.wim         # Windows 11 Pro 23H2 ARM64（index 2；win/23h2 的硬链接）
-  setup/                      # 首次开机自动装驱动：SetupComplete.cmd + setup-drivers.ps1 + drivers/ + umd/ + certs/
+  windows/Windows11-arm64.iso # 默认 Windows 镜像（用户提供的 23H2 ARM64 中文 ISO，sources/install.esd index 1，含 autounattend.xml）
+  setup/                      # 首次开机自动装驱动/脚本：SetupComplete.cmd + setup-drivers.ps1 + drivers/ + umd/ + certs/ + osenum/
   tools/                      # wimlib-imagex + libwim + fat32format
 test-logs/                    # VHD 测试日志
 ```
@@ -46,6 +46,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.
 4. `bcdedit /store W:\EFI\Microsoft\Boot\BCD` 把 `{bootmgr}` 绑 FAT32、`{default}` device/osdevice 绑 Windows 分区；源 BCD 已带 testsigning/nointegritychecks。
 5. `wimlib-imagex apply payload\windows\install.wim 2 X:\`（Windows 11 Pro 23H2，约 2–3 分钟）。
 6. 复制 `payload/setup` 到 `X:\Windows\Setup\Scripts`，由 `SetupComplete.cmd` 首次开机自动执行：装证书、VC++ ARM64、驱动（I2C/GPIO/电池/风扇/CPU/RTC/传感器/电源键/触屏/音频/蓝牙/WiFi/GPU 等）+ EC UMD/ICD/ARM64X 转发器，设置 GPU `AllowNativeBoot` 和 `UserModeDriverName`。
+7. 自动安装底座热插拔脚本：把 `payload/setup/osenum/` 全部复制到 `C:\Users\Public\osenum\`，执行 `install-autodock.ps1` 注册 `OsEnumAutoDock`（AtLogOn，SYSTEM，经 `launch1.ps1` 进入 console session）并尝试立即启动；之后插拔底座会自动切 1920×1080 外屏/回内屏，日志 `C:\Users\Public\osenum\auto_dock.log`。
 
 ## 已验证（2026-12-25/26，VHD 测试）
 
@@ -53,6 +54,9 @@ SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.
 - `--skip-windows` 快速测试：clean bl33 正确写入 FAT32（SHA256 `6E8E1BD80891F08EAD05D20444F9B050290C92D5CDD96F98C82B03EC1F9301F3`），BCD 指向 W:/X:，testsigning/nointegritychecks 保持开启。
 - **现有分区模式**（手动建 20 GB FAT32 + 40 GB NTFS）：不重新分区、不格式化启动分区，只格式化 Windows 分区；启动文件/BCD/clean bl33/setup 全部到位，分区大小与盘符保持不变。
 - **镜像选择**：`--image` 指定自带 WIM、`--image-index 1`（Enterprise）可正常 apply；GUI 通过 `wimlib info` 列出所有版本供选择。
+- **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
+- **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
+- **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。
 - 测试 VHD 已卸载/删除；日志在 `test-logs/`。
 
 ## 尚未验证 / 限制
