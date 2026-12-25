@@ -30,7 +30,7 @@ test-logs/                    # VHD 测试日志
 
 > **一键全自动（默认，手动 apply + 首次开机服务）**：默认选择 ISO 时走 `wimlib apply`，并离线放入 **`SwitchWOAFirstBoot` 一次性 SYSTEM 服务**。首次开机时 Windows 自己初始化 SAM 后，服务自动启用内置 Administrator（密码 `SwitchWOA2026`）、写 `AutoAdminLogon`，随后自动登录；首次登录 `RunOnce` 安装驱动/注册 APPX。**不需要第二次把卡插回电脑**，也不需要登录/OOBE/Setup 交互。
 >
-> **离线驱动注入（2026-12-26 新增）**：手动 apply 后、首次开机前，工具会：①把 3 个测试证书导入镜像 `Root/TrustedPublisher`；②按设备取最高版本（29 包去重到 15 个）用 `DISM /Image:X:\ /Add-Driver /ForceUnsigned` 注入 DriverStore；③写 `drivers.offline` 标记，首次开机 `setup-drivers.ps1` 跳过 `pnputil`，只做 UMD/注册表/osenum/SwitchCenter；④首次开机服务仍以 SYSTEM 完成账户与自动重启。这样驱动在首启前已在镜像中，触摸/USB 在登录前即可用，且不会再触发发布者弹窗。**DISM 离线注入尚未在本卡实测；当前卡那次启动仍是前一版（无离线注入、SYSTEM 现场装驱动），若成功则下次刷机使用离线注入版。**
+> **离线驱动注入（尝试结果，2026-12-26）**：主机 x64 的 `dism.exe` 没有 `/Add-Driver` 选项（错误 87），ADK 的 x64 DISM 同样；PowerShell `Add-WindowsDriver` 对 ARM64 镜像返回 0x80004005。即“在 x64 PC 上给 ARM64 镜像做离线驱动注入”这条路径目前不可用（可能需要 ARM64 主机/ARM64 ADK）。当前采用的等价替代：首次开机服务以 SYSTEM 执行 `pnputil /add-driver <inf>` **只 staging 不 `/install`**（快速、不会卡在 switchbattery），随后自动重启；第二次启动由 PnP 从 DriverStore 绑定驱动（证书已离线信任 + 测试模式已开，不弹发布者确认），再自动登录、注册 APPX。这不再要求登录/点击，但严格说不是“刷机时就已绑定”，而是“首启前阶段 staging、自动重启后绑定”。
 >
 > **ISO Windows Setup（实验，`--iso-setup`）**：可选把 ISO 的 `boot.wim`/`install.esd`/`boot`/`efi`/`$OEM$`/改过的 `autounattend.xml` 部署到 FAT32，让 Switch 进入 Windows Setup 自动安装。实机测试 WinPE 启动后报“缺少介质驱动程序”、看不到 SD 卡（boot.wim 本身已含默认 SD 驱动栈），Setup 路径在 Switch 上暂不可用；因此默认已改回手动 apply + 首次开机服务。
 
@@ -74,7 +74,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 - **ISO Windows Setup 流程**：VHD 现有分区模式已验证 staging（`autounattend.xml` XML 合法、InstallTo=disk0/part2、FirstLogon 驱动/Appx、specialize 测试模式、ISO BCD ramdisk=`boot.wim`、`$OEM$` 完整、clean bl33 在 `wp11`）；**尚未在 Switch 实机跑过 Windows Setup，也未验证 WinPE 对 SD 卡的识别**。若 WinPE 看不到 SD 卡或 Setup 不自动安装，需要回退到手动 apply/账户修复方案。
 - **实机 WinPE 结果**：Switch 上 WinPE 启动到了“选择要安装的驱动程序/缺少介质驱动程序”，看不到 SD 卡；检查 ISO 的 `boot.wim` 已包含默认 SD 驱动栈（`sdbus/sdport/sdstor`、`c_sdhost.inf`、`sdbus.inf`、`sdstor.inf` 及 DriverStore），所以不是缺默认驱动文件；是否因 Setup 不把 SD/可移动盘当安装目标或 WinPE PnP 未绑定，尚未确认。当前回退：`--manual` 手动 apply + 离线启用 Administrator/自动登录。
 - **首次开机服务**：`payload/setup/SwitchWOAFirstBoot.exe`（ARM64 原生服务）+ `firstboot.cmd`；手动应用时离线注册为 auto-start SYSTEM 服务。首次开机后 SAM 初始化，服务依次：**关 UAC（EnableLUA=0）→ 以 SYSTEM 运行 `setup-drivers.ps1`（装证书/驱动/osenum/SwitchCenter/测试模式）→ 启用 Administrator 并设密码 `SwitchWOA2026` → 写 AutoAdminLogon/DefaultPassword → 自禁用 + `firstboot.done` → 自动重启**；第二次启动自动登录，`RunOnce` 只跑 APPX 注册。**离线不再预写 AutoAdminLogon**（避免 Winlogon 在 setup-drivers 运行中途就自动登录桌面，导致驱动只装了一半）；第一次开机期间会看到登录界面/黑屏，**不要拔卡**，等待自动重启。驱动安装按设备前缀只选最高版本（29 个包去重到 16 个，避免 10 个 switchbattery 旧包互相拖延/卡住）。
-- **离线驱动注入标记**：`drivers.offline` 存在时 `setup-drivers.ps1` 跳过第 4 步 pnputil；DISM 注入失败时不会写标记，首启回退到现场安装。
+- **驱动 staging**：`setup-drivers.ps1` 用 `pnputil /add-driver`（去掉 `/install`）只入 DriverStore，配合首次开机服务自动重启；原因：`pnputil /install` 在 switchbattery 上会卡 2–3 分钟以上。工具里的 DISM 离线注入仅作 best-effort/证书导入，失败不阻塞（不写 `drivers.offline`）。
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。

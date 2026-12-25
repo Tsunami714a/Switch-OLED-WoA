@@ -71,7 +71,9 @@ foreach ($d in $dirs) {
     $seen[$d.FullName] = $true
     $inf = Get-ChildItem $d.FullName -Filter '*.inf' -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $inf) { continue }
-    $o = & pnputil.exe /add-driver $inf.FullName /install 2>&1 | Out-String
+    # Stage only (no /install): PnP binds on the automatic reboot; avoids pnputil /install
+    # hanging on switchbattery during first boot.
+    $o = & pnputil.exe /add-driver $inf.FullName 2>&1 | Out-String
     Log ('== ' + $d.Name + ' :: ' + (($o -split "`r?`n") | Where-Object { $_ -match 'Added|added|Installed|error|failed|成功|失败' } | Select-Object -First 2 | ForEach-Object { $_.Trim() }) -join ' | ')
 }
 }
