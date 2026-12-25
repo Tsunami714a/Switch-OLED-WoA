@@ -441,10 +441,8 @@ namespace SwitchWOA
                         RunExe("reg.exe", "add HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v SwitchWOADrivers /t REG_SZ /d \"" + cmd + "\" /f", null);
                         string appxCmd = "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Windows\\Setup\\Scripts\\register-appx.ps1";
                         RunExe("reg.exe", "add HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v SwitchWOAAppx /t REG_SZ /d \"" + appxCmd + "\" /f", null);
-                        RunExe("reg.exe", "add \"HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v AutoAdminLogon /t REG_SZ /d 1 /f", null);
-                        RunExe("reg.exe", "add \"HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v DefaultUserName /t REG_SZ /d Administrator /f", null);
                         RunExe("reg.exe", "unload HKLM\\SWOA_FLASH_SW", null);
-                        Log("RunOnce driver setup + Appx registration registered; AutoAdminLogon set");
+                        Log("RunOnce driver setup + Appx registration registered; AutoAdminLogon is set later by SwitchWOAFirstBoot service");
                     }
                     else Log("WARN: could not load offline SOFTWARE hive; relying on SetupComplete.cmd");
                 }

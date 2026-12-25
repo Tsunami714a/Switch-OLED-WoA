@@ -40,9 +40,27 @@ $drvRoot = Join-Path $here 'drivers'
 $order = @('tegra210i2c', 'tegra210gpio', 'switchbattery', 'switchfan', 'switchcpu',
            'switchrtc', 'switchsensor', 'switchpwrbtn', 'swhid', 'swrail', 'switchtouch',
            'switchaudio', 'switchbt', 'switchwifi', 'tegragpurender')
+function Get-InfVersion($dir) {
+    $inf = Get-ChildItem $dir.FullName -Filter '*.inf' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $inf) { return [version]'0.0.0.0' }
+    $line = Select-String -Path $inf.FullName -Pattern '^\s*DriverVer\s*=' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($line) {
+        $parts = $line.Line -split ',', 2
+        if ($parts.Count -eq 2) {
+            $v = $parts[1].Trim() -replace '[^0-9\.]', ''
+            try { return [version]$v } catch { }
+        }
+    }
+    return [version]'0.0.0.0'
+}
 $dirs = @()
 foreach ($prefix in $order) {
-    $dirs += @(Get-ChildItem $drvRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ($prefix + '.inf*') })
+    $cands = @(Get-ChildItem $drvRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ($prefix + '.inf*') })
+    if ($cands.Count -gt 0) {
+        $best = $cands | Sort-Object @{Expression = { Get-InfVersion $_ }; Descending = $true} | Select-Object -First 1
+        Log ('driver ' + $prefix + ' -> ' + $best.Name + ' v' + (Get-InfVersion $best))
+        $dirs += $best
+    }
 }
 $dirs += @(Get-ChildItem $drvRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $order -notcontains ($_.Name -replace '\.inf.*$', '') })
 $seen = @{}
