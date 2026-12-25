@@ -8,7 +8,7 @@ Flasher.cs / app.manifest     # 源码/清单
 payload/
   boot/                       # Hekate / EFI / wp11（含 clean bl33）/ Switch 启动文件
   windows/Windows11-arm64.iso # 默认 Windows 镜像（用户提供的 23H2 ARM64 中文 ISO，sources/install.esd index 1，含 autounattend.xml）
-  setup/                      # 首次开机自动装驱动/脚本：SetupComplete.cmd + setup-drivers.ps1 + drivers/ + umd/ + certs/ + osenum/
+  setup/                      # 首次开机自动装驱动/脚本：SetupComplete.cmd + setup-drivers.ps1 + drivers/ + umd/ + certs/ + osenum/ + SwitchCenter/
   tools/                      # wimlib-imagex + libwim + fat32format
 test-logs/                    # VHD 测试日志
 ```
@@ -47,6 +47,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.
 5. `wimlib-imagex apply payload\windows\install.wim 2 X:\`（Windows 11 Pro 23H2，约 2–3 分钟）。
 6. 复制 `payload/setup` 到 `X:\Windows\Setup\Scripts`，由 `SetupComplete.cmd` 首次开机自动执行：装证书、VC++ ARM64、驱动（I2C/GPIO/电池/风扇/CPU/RTC/传感器/电源键/触屏/音频/蓝牙/WiFi/GPU 等）+ EC UMD/ICD/ARM64X 转发器，设置 GPU `AllowNativeBoot` 和 `UserModeDriverName`。
 7. 自动安装底座热插拔脚本：把 `payload/setup/osenum/` 全部复制到 `C:\Users\Public\osenum\`，执行 `install-autodock.ps1` 注册 `OsEnumAutoDock`（AtLogOn，SYSTEM，经 `launch1.ps1` 进入 console session）并尝试立即启动；之后插拔底座会自动切 1920×1080 外屏/回内屏，日志 `C:\Users\Public\osenum\auto_dock.log`。
+8. 自动安装 SwitchCenter 控制面板：把 `payload/setup/SwitchCenter/` 复制到 `C:\SwitchWOA\SwitchCenter\`，写 `HKLM\...\Run\SwitchCenter` 实现登录自启，创建公共桌面快捷方式“Switch 控制中心”，并给默认用户写入 `Language=zh`（应用首次运行也会跟随系统显示语言）。
 
 ## 已验证（2026-12-25/26，VHD 测试）
 
@@ -57,6 +58,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。
+- **SwitchCenter 内置**：`payload/setup/SwitchCenter/`（222.7 MB，261 文件）由仓库最新源码重建（DLL `355D02A1…`，含 `LangZh.cs` 中文、`swrail`、`Devices.cs` 的 `\\.\SwitchFanDriver` 修复）；首次开机复制到 `C:\SwitchWOA\SwitchCenter\`、注册 `HKLM\...\Run` 开机自启、创建公共桌面快捷方式；未实机验证。当前卡上最新 `AAFAD6F4…` 与仓库构建不一致，本包暂用仓库源码最新构建，后续可替换为卡上版本。
 - 测试 VHD 已卸载/删除；日志在 `test-logs/`。
 
 ## 尚未验证 / 限制

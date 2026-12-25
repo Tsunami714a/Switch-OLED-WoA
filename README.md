@@ -29,7 +29,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > **2026-12-26 ARM64EC 更新**：x64 Direct3D11 已可通过 ARM64EC UMD 使用 GPU。`TegraGpuD3DVk.dll` 改为 ARM64X 纯转发器，分别转发到 ARM64（DWM）与 ARM64EC（x64 程序）payload；EC UMD 改用 `/MD` + ARM64X VC 运行库，并加载独立 `libvulkan_nouveau_ec.dll`。实测 `d3d11-probe-x64` 设备创建、清屏、回读全部成功；DWM 仍稳定使用 ARM64 UMD。详见 [`notes/arm64ec-umd-20261226.md`](notes/arm64ec-umd-20261226.md)。尚待：冷启动验证、清理调试日志、固化进驱动包/一键刷机工具。
 
-> **2026-12-26 收尾更新**：已构建无 Debug UEFI（RELEASE + CLEAN_BOOT + GenFw -z；FD `C91EAB8B…` / bl33 `6E8E1BD8…`，未实机重启验证）；一键刷机工具已做 VHD 冒烟（仅显示内存卡、全新分区/使用现有分区、ISO/WIM/ESD 镜像选择、MBR/FAT32/NTFS、BCD、Windows 11 23H2、驱动/EC/Setup payload）；**内置全部 osenum 底座热插拔脚本并首次开机自动注册 `OsEnumAutoDock`**；镜像默认使用用户提供的 `Windows11-arm64.iso`（含 `autounattend.xml`，映射到 `Windows\Panther`）。工具在 `build/flasher/`；说明见 [`notes/uefi-clean-20261226.md`](notes/uefi-clean-20261226.md) 与 `build/flasher/README.md`。尚待实机整卡启动、OOBE/驱动首次安装与底座任务自动启动验收。
+> **2026-12-26 收尾更新**：已构建无 Debug UEFI（RELEASE + CLEAN_BOOT + GenFw -z；FD `C91EAB8B…` / bl33 `6E8E1BD8…`，未实机重启验证）；一键刷机工具已做 VHD 冒烟（仅显示内存卡、全新分区/使用现有分区、ISO/WIM/ESD 镜像选择、MBR/FAT32/NTFS、BCD、Windows 11 23H2、驱动/EC/Setup payload）；**内置全部 osenum 底座热插拔脚本并首次开机自动注册 `OsEnumAutoDock`**；**内置 SwitchCenter 控制面板并设置登录自启**；镜像默认使用用户提供的 `Windows11-arm64.iso`（含 `autounattend.xml`，映射到 `Windows\Panther`）。工具在 `build/flasher/`；说明见 [`notes/uefi-clean-20261226.md`](notes/uefi-clean-20261226.md) 与 `build/flasher/README.md`。尚待实机整卡启动、OOBE/驱动首次安装与底座任务/面板自启验收。
 
 ## 项目目标
 

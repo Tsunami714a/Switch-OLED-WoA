@@ -99,5 +99,40 @@ if (Test-Path $osenumSrc) {
     Log 'osenum payload missing'
 }
 
+# 10) SwitchCenter control panel (fan/backlight/Joy-Con/battery/quick menu), auto-start at logon.
+$scSrc = Join-Path $here 'SwitchCenter'
+$scDst = Join-Path $env:SystemDrive 'SwitchWOA\SwitchCenter'
+if (Test-Path $scSrc) {
+    New-Item -ItemType Directory -Path $scDst -Force -ErrorAction SilentlyContinue | Out-Null
+    Copy-Item (Join-Path $scSrc '*') $scDst -Recurse -Force -ErrorAction SilentlyContinue
+    Log 'SwitchCenter copied to C:\SwitchWOA\SwitchCenter'
+    try {
+        $defHive = Join-Path $env:SystemDrive 'Users\Default\NTUSER.DAT'
+        if (Test-Path $defHive) {
+            & reg.exe load HKLM\SWOA_DEF_USER $defHive 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                & reg.exe add 'HKLM\SWOA_DEF_USER\Software\SwitchWOA\SwitchCenter' /v Language /t REG_SZ /d zh /f 2>&1 | Out-Null
+                & reg.exe unload HKLM\SWOA_DEF_USER 2>&1 | Out-Null
+            }
+        }
+    } catch { }
+    try {
+        New-Item -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Force -ErrorAction SilentlyContinue | Out-Null
+        Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'SwitchCenter' -Value ('"' + (Join-Path $scDst 'SwitchCenter.exe') + '"') -Type String -Force
+        Log 'SwitchCenter auto-start registered'
+    } catch { Log ('SwitchCenter autostart error: ' + $_.Exception.Message) }
+    try {
+        $ws = New-Object -ComObject WScript.Shell
+        $lnk = $ws.CreateShortcut((Join-Path $env:PUBLIC 'Desktop\Switch 控制中心.lnk'))
+        $lnk.TargetPath = Join-Path $scDst 'SwitchCenter.exe'
+        $lnk.Arguments = '--open'
+        $lnk.WorkingDirectory = $scDst
+        $lnk.Save()
+        Log 'SwitchCenter desktop shortcut created'
+    } catch { Log ('SwitchCenter shortcut error: ' + $_.Exception.Message) }
+} else {
+    Log 'SwitchCenter payload missing'
+}
+
 Log 'done ' + (Get-Date -Format o)
 'ok' | Set-Content -Encoding ascii (Join-Path $here 'install.done')
