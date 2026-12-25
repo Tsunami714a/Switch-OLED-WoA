@@ -6,6 +6,7 @@ param(
   [int]$Target = 1,         # VidPn target id of the dock (= KMD Dock.Target / ChildUid 1)
   [int]$Width = 1280,       # source width for variants 3/4: 1280 or 1920
   [int]$KeepSeconds = 45,   # apply: auto-revert after N s unless $Dir\keep exists
+  [switch]$Fast,            # apply: skip trace/dump and the 3 s settle wait (for the resident watcher)
   [string]$Dir = 'C:\Users\Public\osenum'
 )
 $ErrorActionPreference = 'Continue'
@@ -349,7 +350,7 @@ function Traces([string]$tag) {
   }
 }
 
-W ('mode={0} variant={1} target={2} width={3} user={4} {5}' -f $Mode, $Variant, $Target, $Width, [Environment]::UserName, [Ccd]::Session())
+W ('mode={0} variant={1} target={2} width={3} fast={4} user={5} {6}' -f $Mode, $Variant, $Target, $Width, [bool]$Fast, [Environment]::UserName, [Ccd]::Session())
 switch ($Mode) {
   'dump' {
     W ([Ccd]::Dump())
@@ -379,22 +380,43 @@ switch ($Mode) {
     $save = Join-Path $Dir 'active-before-apply.bin'
     $keep = Join-Path $Dir 'keep'
     Remove-Item $keep -ErrorAction SilentlyContinue
-    W ('save active config rc=' + [Ccd]::Save($save))
-    Traces 'before'
+    $saveRc = [Ccd]::Save($save)
+    if (-not $Fast) {
+      W ('save active config rc=' + $saveRc)
+      Traces 'before'
+    }
     $sb = New-Object System.Text.StringBuilder
     $rc = [Ccd]::Submit($Variant, [uint32]$Target, [uint32]$Width, $true, $sb)
-    W $sb.ToString()
-    Start-Sleep -Seconds 3
-    Traces 'after-apply+3s'
-    W ([Ccd]::Dump())
-    if ($rc -eq 0) { for ($i = 0; $i -lt $KeepSeconds -and -not (Test-Path $keep); $i++) { Start-Sleep -Seconds 1 } }
+    if ($Fast) {
+      # The watcher creates keep right after the saved-config timestamp changes;
+      # skip the large trace/dump and the 3 s settle wait for a much quicker switch.
+      W ($sb.ToString())
+      Start-Sleep -Milliseconds 200
+    } else {
+      W $sb.ToString()
+      Start-Sleep -Seconds 3
+      Traces 'after-apply+3s'
+      W ([Ccd]::Dump())
+    }
+    if ($rc -eq 0) {
+      if ($Fast) {
+        # Watch for keep every 100 ms so the watcher's quick switch is not held
+        # up by a full-second sleep.
+        $limit = $KeepSeconds * 10
+        for ($i = 0; $i -lt $limit -and -not (Test-Path $keep); $i++) { Start-Sleep -Milliseconds 100 }
+      } else {
+        for ($i = 0; $i -lt $KeepSeconds -and -not (Test-Path $keep); $i++) { Start-Sleep -Seconds 1 }
+      }
+    }
     if (Test-Path $keep) { W 'KEEP file found: external-only stays active (NOT saved to the CCD database)' }
     else {
       $sb2 = New-Object System.Text.StringBuilder
       [void][Ccd]::Revert($save, $sb2)
       W $sb2.ToString()
-      Start-Sleep -Seconds 2
-      Traces 'after-revert'
+      if (-not $Fast) {
+        Start-Sleep -Seconds 2
+        Traces 'after-revert'
+      }
     }
   }
   'revert' {
