@@ -143,7 +143,8 @@
 
 - 位置：`F:\switch-woa\build\flasher\`（`SwitchWOAFlasher.exe` + `payload/`：clean UEFI、Hekate/EFI/wp11、Windows 11 Pro 23H2 WIM、全部当前驱动/EC UMD/VC 运行库、wimlib/fat32format、首次开机 SetupComplete 驱动安装脚本）。
 - 已实现：选盘、设置 Windows 分区大小、MBR `SWOA`、FAT32（fat32format 大分区）+ NTFS、复制启动文件、bcdedit 绑定、WIM apply、驱动/Setup 复制；GUI + CLI。
-- VHD 验证：140 GB/80 GB VHD 上分区/格式化/BCD/WIM apply 全部成功；`--skip-windows` 校验 clean bl33、BCD、setup payload；测试 VHD 已清理。
+- 2026-12-26 追加：GUI **只显示内存卡**（排除内置盘/移动硬盘）；新增 **使用现有分区（不重新分区）** 模式（选 FAT32 启动分区 + NTFS Windows 分区，只格式化 Windows 分区）；新增 **镜像选择**（WIM/ESD + 版本列表，默认自带 23H2 Pro）。
+- VHD 验证：140 GB/80 GB VHD 上分区/格式化/BCD/WIM apply 全部成功；现有分区模式（20 GB FAT32 + 40 GB NTFS）不重新分区、仅格式化 Windows 分区并成功 apply Enterprise 镜像（`--image-index 1`）；`--skip-windows` 校验 clean bl33、BCD、setup payload；测试 VHD 已清理。
 - 未验证/限制：未在真实 Switch 整卡启动；首次开机 OOBE 与驱动安装脚本、clean UEFI 需实机验收；当前为全新刷写（会清空 emummc/Switch 数据），不含 Atmosphere/emuMMC。详见 `build/flasher/README.md`。
 
 ---

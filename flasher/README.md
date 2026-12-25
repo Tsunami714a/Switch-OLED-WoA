@@ -16,17 +16,26 @@ test-logs/                    # VHD 测试日志
 ## 用法（GUI）
 
 1. 右键 `SwitchWOAFlasher.exe` → 以管理员身份运行。
-2. 选择目标内存卡（自动排除系统盘）；设置 **Windows 分区大小（GB）**；FAT32 自动占剩余空间。
-3. 勾选确认 → 开始刷机 → 二次确认。
-4. 完成后重启 Switch，Hekate 选 `Windows 11 ARM64`。
+2. 列表**只显示内存卡（Removable Media）**，不显示内置硬盘/移动硬盘；选择目标卡。
+3. 选择刷机方式：
+   - **全新刷机**：设置 **Windows 分区大小（GB）**，FAT32 自动占剩余空间；会清空整卡并重新分区。
+   - **使用现有分区（不重新分区）**：在已手动分区的卡上分别选择 **FAT32 启动分区**和 **NTFS Windows 分区**；不会改分区表，只格式化 Windows 分区并写入启动文件/系统/驱动。
+4. 选择 Windows 镜像：默认用自带 `payload/windows/install.wim`（23H2，Pro），也可点 **选择镜像…** 选其他 `.wim`/`.esd`，并在右侧选择版本（如 Enterprise / Pro）。ISO 需先解出 `sources/install.wim`。
+5. 勾选确认 → 开始刷机 → 二次确认。
+6. 完成后重启 Switch，Hekate 选 `Windows 11 ARM64`。
 
 命令行（测试/自动化）：
 
 ```
 SwitchWOAFlasher.exe --cli --disk 2 --win-gb 96 --allow-fixed --yes
+SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --allow-fixed --yes --skip-windows
+SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.wim --image-index 1
 ```
 
 - `--skip-windows` 仅测试分区/引导/驱动脚本，不应用 WIM。
+- `--existing --boot-letter W --win-letter X`：使用现有分区（不重新分区）。
+- `--image <wim/esd> --image-index N`：指定镜像和版本；默认 `payload/windows/install.wim` index 2。
+- `--allow-fixed`：允许非内存卡（仅 VHD/测试用；GUI 不会显示）。
 - 日志：`F:\switch-woa\build\flasher\flasher.log` 或 `flasher-cli.log`。
 
 ## 流程
@@ -42,6 +51,8 @@ SwitchWOAFlasher.exe --cli --disk 2 --win-gb 96 --allow-fixed --yes
 
 - 80 GB / 140 GB 动态 VHD 上完整跑通：分区、FAT32（40.7 GB）、NTFS（96 GB / 40 GB）、BCD 绑定、WIM apply（`Done applying WIM image`）、`winload.efi` 存在、setup 脚本与驱动/UMD 文件到位。
 - `--skip-windows` 快速测试：clean bl33 正确写入 FAT32（SHA256 `6E8E1BD80891F08EAD05D20444F9B050290C92D5CDD96F98C82B03EC1F9301F3`），BCD 指向 W:/X:，testsigning/nointegritychecks 保持开启。
+- **现有分区模式**（手动建 20 GB FAT32 + 40 GB NTFS）：不重新分区、不格式化启动分区，只格式化 Windows 分区；启动文件/BCD/clean bl33/setup 全部到位，分区大小与盘符保持不变。
+- **镜像选择**：`--image` 指定自带 WIM、`--image-index 1`（Enterprise）可正常 apply；GUI 通过 `wimlib info` 列出所有版本供选择。
 - 测试 VHD 已卸载/删除；日志在 `test-logs/`。
 
 ## 尚未验证 / 限制
