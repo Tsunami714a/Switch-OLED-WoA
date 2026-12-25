@@ -27,6 +27,8 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > **2026-12-26 更新**：底座视频实时热插拔 / 自动切屏已完成并实测（常驻 watcher + 0.25 s/1.5 s 去抖 + `osenum -Fast`；实测首次切外屏 2.93 s、重插恢复 4.41 s、拔出回内屏 5.33 s）；显示器休眠时通过 `Online/Connected` 保持外屏并尝试唤醒，不再强制开关显示器。经典 NVIDIA 控制面板（391.35 旧版）实验判定**不可行**（安装器/前两个崩溃可绕过，但运行时需要真实 NVIDIA 显示驱动/COM/NVAPI 栈；现场已恢复），记录见 [`notes/nvcp-20261226.md`](notes/nvcp-20261226.md)。下一目标：一键刷机工具（内置 UEFI + 全部驱动、可设置 Windows 分区大小、选卡自动刷入）。
 
+> **2026-12-26 ARM64EC 更新**：x64 Direct3D11 已可通过 ARM64EC UMD 使用 GPU。`TegraGpuD3DVk.dll` 改为 ARM64X 纯转发器，分别转发到 ARM64（DWM）与 ARM64EC（x64 程序）payload；EC UMD 改用 `/MD` + ARM64X VC 运行库，并加载独立 `libvulkan_nouveau_ec.dll`。实测 `d3d11-probe-x64` 设备创建、清屏、回读全部成功；DWM 仍稳定使用 ARM64 UMD。详见 [`notes/arm64ec-umd-20261226.md`](notes/arm64ec-umd-20261226.md)。尚待：冷启动验证、清理调试日志、固化进驱动包/一键刷机工具。
+
 ## 项目目标
 
 本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：

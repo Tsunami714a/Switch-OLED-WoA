@@ -126,6 +126,13 @@
 - 热插拔后出现“未知 USB 设备”：定位为底座内部 `USB 10/100/1000 LAN`（057E:201B，无驱动）与 `Billboard Device`（057E:200A，WINUSB 启动失败）；hub `057E:200C` 正常。按用户决定不处理网口。
 - 测试文件：`C:\Users\Public\nvcp391`（247 MB）和 `D:\wp11\nvcp-*` / `nvcp-installed-*` 日志保留，可后续清理。
 
+### ARM64EC UMD（打通，2026-12-26 03:54 实测）
+
+- 方案：**ARM64X 纯转发器**（`TegraGpuD3DVk.dll`）按调用方架构转发到 `TegraGpuD3DVk_arm64.dll`（DWM/桌面）或 `TegraGpuD3DVk_arm64ec.dll`（x64 程序）。
+- 关键修复：EC UMD 之前 `/MT` 静态链接了 ARM64 的 libcmt（在 x64 进程 DllMain 崩溃）；改为 `/MD` + 安装 ARM64 VC++ Redistributable（提供 ARM64X `vcruntime140`/`msvcp140`）；`tgd3d_trace.cpp` 在 ARM64EC 下禁用 ETW trace；EC UMD 加载独立 `libvulkan_nouveau_ec.dll`（x64 ICD）。
+- 实测：x64 `d3d11-probe-x64.exe` 成功枚举 Tegra 适配器、`D3D11CreateDevice`（feature 0xb000）、创建 RT、Clear、Copy、Map 回读（`pixel 0000ffff`），退出 0；加载模块为转发器 + `TegraGpuD3DVk_arm64ec.DLL`；DWM 仍稳定加载转发器 + `TegraGpuD3DVk_arm64.DLL` + ARM64 `libvulkan_nouveau.dll`。
+- 尚未做：重启/冷启动验证、清理调试日志、固化进驱动 INF/安装器/一键刷机包。详见 `notes/arm64ec-umd-20261226.md`。
+
 ---
 
 ## 三、今天完成的工作
