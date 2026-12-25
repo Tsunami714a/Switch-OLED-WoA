@@ -453,6 +453,66 @@ namespace SwitchWOA
         }
 
         // Fresh flash: wipe disk, MBR SWOA, FAT32 + NTFS, format via fat32format, install.
+        private static string XmlEsc(string s) { return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;"); }
+
+        // ISO path: stage the ISO's own Windows Setup (boot.wim + autounattend.xml) instead of applying install.esd directly.
+        private static bool StageIsoSetup(string fl, string wl, string isoSource, bool testMode, bool skipWindows)
+        {
+            try
+            {
+                string unattendPath;
+                string actual = ResolveImage(isoSource, out unattendPath);
+                string sourcesDir = Path.GetDirectoryName(actual);
+                string root = Directory.GetParent(sourcesDir).FullName;
+                string bootWim = Path.Combine(root, "sources", "boot.wim");
+                if (!File.Exists(bootWim)) { Log("ERROR: ISO boot.wim not found: " + bootWim); return false; }
+                string isoUnattend = Path.Combine(root, "autounattend.xml");
+                if (!File.Exists(isoUnattend)) { Log("ERROR: ISO autounattend.xml not found"); return false; }
+
+                Log("Staging ISO Windows Setup to " + fl + ": ...");
+                CopyDir(Path.Combine(PayloadDir, "boot"), fl + ":\\");
+                if (Directory.Exists(Path.Combine(root, "efi"))) CopyDir(Path.Combine(root, "efi"), fl + ":\\EFI");
+                if (Directory.Exists(Path.Combine(root, "boot"))) CopyDir(Path.Combine(root, "boot"), fl + ":\\boot");
+                if (File.Exists(Path.Combine(root, "bootmgr.efi"))) File.Copy(Path.Combine(root, "bootmgr.efi"), fl + ":\\bootmgr.efi", true);
+
+                string dstSources = fl + ":\\sources";
+                Directory.CreateDirectory(dstSources);
+                File.Copy(bootWim, Path.Combine(dstSources, "boot.wim"), true);
+                string installName = Path.GetFileName(actual);
+                File.Copy(actual, Path.Combine(dstSources, installName), true);
+                Log("Copied boot.wim and " + installName);
+
+                // $OEM$ payload: copied to Windows\Setup\Scripts during Setup.
+                string oemScripts = fl + ":\\$OEM$\\$$\\Setup\\Scripts";
+                CopyDir(Path.Combine(PayloadDir, "setup"), oemScripts);
+                File.WriteAllText(Path.Combine(oemScripts, testMode ? "testmode.on" : "testmode.off"), testMode ? "on\r\n" : "off\r\n", Encoding.ASCII);
+
+                // Modify the ISO's autounattend: install to disk 0 partition 2, test signing in specialize,
+                // and first-logon commands for drivers + Appx (OOBE is skipped by the ISO's own settings).
+                string xml = File.ReadAllText(isoUnattend, Encoding.UTF8);
+                if (xml.IndexOf("</OSImage>") < 0 || xml.IndexOf("</FirstLogonCommands>") < 0 || xml.IndexOf("</unattend>") < 0)
+                { Log("ERROR: unexpected autounattend.xml layout"); return false; }
+                xml = xml.Replace("</OSImage>", "<InstallTo><DiskID>0</DiskID><PartitionID>2</PartitionID></InstallTo></OSImage>");
+                string firstLogon =
+                    "<SynchronousCommand wcm:action=\"add\"><Order>2</Order><CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Windows\\Setup\\Scripts\\setup-drivers.ps1</CommandLine></SynchronousCommand>" +
+                    "<SynchronousCommand wcm:action=\"add\"><Order>3</Order><CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Windows\\Setup\\Scripts\\register-appx.ps1</CommandLine></SynchronousCommand>";
+                xml = xml.Replace("</FirstLogonCommands>", firstLogon + "</FirstLogonCommands>");
+                string v = testMode ? "on" : "off";
+                string bcdCmd = "cmd /c bcdedit /set {bootmgr} testsigning " + v + " &amp; bcdedit /set {default} testsigning " + v + " &amp; bcdedit /set {bootmgr} nointegritychecks " + v + " &amp; bcdedit /set {default} nointegritychecks " + v;
+                string specialize =
+                    "<settings pass=\"specialize\"><component name=\"Microsoft-Windows-Deployment\" processorArchitecture=\"arm64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" xmlns:wcm=\"http://schemas.microsoft.com/WMIConfig/2002/State\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">" +
+                    "<RunSynchronous><RunSynchronousCommand wcm:action=\"add\"><Order>1</Order><Path>" + bcdCmd + "</Path></RunSynchronousCommand></RunSynchronous></component></settings>";
+                xml = xml.Replace("</unattend>", specialize + "</unattend>");
+                File.WriteAllText(fl + ":\\autounattend.xml", xml, new UTF8Encoding(false));
+                Log("autounattend.xml patched (InstallTo disk0/part2, test signing, first-logon commands)");
+
+                Log("ISO Windows Setup staged. Boot the Switch; Windows Setup will install automatically, then first logon runs drivers/Appx.");
+                Log("DONE: ISO setup staging complete (testMode=" + testMode + ", winPart=" + wl + ").");
+                return true;
+            }
+            catch (Exception ex) { Log("ERROR: ISO setup staging failed: " + ex.ToString()); return false; }
+        }
+
         public static bool Flash(int diskIndex, int winGB, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode)
         {
             try
@@ -494,9 +554,12 @@ namespace SwitchWOA
                 RunCmd("label " + fl + ": SWITCH SD >> \"" + LogFile + "\" 2>&1");
                 Log("FAT32 formatted");
 
-                bool ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows, testMode);
+                bool isoSetup = imagePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && !skipWindows;
+                bool ok;
+                if (isoSetup) ok = StageIsoSetup(fl, wl, imagePath, testMode, skipWindows);
+                else ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows, testMode);
                 try { Directory.Delete(tmp, true); } catch { }
-                if (ok) Log("DONE: fresh flash complete. Reboot the Switch and boot Windows.");
+                if (ok) Log(isoSetup ? "DONE: fresh ISO Windows Setup staged. Boot the Switch to run Windows Setup." : "DONE: fresh flash complete. Reboot the Switch and boot Windows.");
                 return ok;
             }
             catch (Exception ex) { Log("ERROR: " + ex.ToString()); return false; }
@@ -517,6 +580,15 @@ namespace SwitchWOA
                 if (fl == "C" || wl == "C") { Log("ERROR: refusing to touch system partition C:"); return false; }
                 if (fl == wl) { Log("ERROR: boot and Windows letters collide"); return false; }
                 Log(string.Format("Existing partitions: boot={0}: (part {1}), Windows={2}: (part {3}); no repartition.", fl, bootPart.PartitionNumber, wl, winPart.PartitionNumber));
+
+                bool isoSetup = imagePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) && !skipWindows;
+                if (isoSetup)
+                {
+                    Log("ISO setup mode: Windows Setup will format/install to " + wl + ":; no pre-format.");
+                    bool okIso = StageIsoSetup(fl, wl, imagePath, testMode, skipWindows);
+                    if (okIso) Log("DONE: existing-partition ISO Windows Setup staged. Boot the Switch to run Windows Setup.");
+                    return okIso;
+                }
 
                 // Only the Windows partition is formatted; the FAT32/boot partition keeps its contents.
                 int frc = RunCmd("format " + wl + ": /FS:NTFS /Q /Y /V:Windows >> \"" + LogFile + "\" 2>&1");

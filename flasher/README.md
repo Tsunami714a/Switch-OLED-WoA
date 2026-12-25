@@ -20,13 +20,15 @@ test-logs/                    # VHD 测试日志
 3. 选择刷机方式：
    - **全新刷机**：设置 **Windows 分区大小（GB）**，FAT32 自动占剩余空间；会清空整卡并重新分区。
    - **使用现有分区（不重新分区）**：在已手动分区的卡上分别选择 **FAT32 启动分区**和 **NTFS Windows 分区**；不会改分区表，只格式化 Windows 分区并写入启动文件/系统/驱动。
-4. 选择 Windows 镜像：默认用自带 `payload/windows/install.wim`（23H2，Pro），也可点 **选择镜像…** 选其他 `.wim`/`.esd`，并在右侧选择版本（如 Enterprise / Pro）。ISO 需先解出 `sources/install.wim`。
+4. 选择 Windows 镜像：默认用自带 `payload/windows/Windows11-arm64.iso`（23H2 ARM64 中文 ISO，含 `autounattend.xml`），也可点 **选择镜像…** 选其他 `.iso`/`.wim`/`.esd`，并在右侧选择版本。
 5. 勾选确认 → 开始刷机 → 二次确认。
 6. 完成后重启 Switch，Hekate 选 `Windows 11 ARM64`。
 
 > **测试模式（默认开启）**：界面“部署完成后开启测试模式（testsigning + nointegritychecks，默认开启）”默认勾选；部署完镜像后后端会显式写 BCD 的 `{bootmgr}` 与 `{default}` 的 `testsigning=Yes` / `nointegritychecks=Yes`，并写 `testmode.on` 标记；首次开机 `setup-drivers.ps1` 也会再次确认开启。需要关闭时取消勾选或加 `--no-test-mode`，会写 `testmode.off` 并把两项设为 No。
 
 > **跳过 OOBE / 自动注册 APPX（默认）**：ISO 的 `autounattend.xml` 会同时复制到 `Windows\Panther\unattend.xml` 和 `Windows\System32\Sysprep\unattend.xml`（跳过 OOBE、自动登录 Administrator、关闭 UAC）；离线写 `AutoAdminLogon=1` / `DefaultUserName=Administrator` 兜底；并在首次登录 `RunOnce` 注册 `register-appx.ps1`，对 `Get-AppxPackage -AllUsers` 的全部内置包逐个 `Add-AppxPackage -Register`，日志 `C:\Windows\Setup\Scripts\appx.log`，完成标记 `appx.done`。
+
+> **ISO 镜像走 Windows Setup（2026-12-26 新增）**：选择 `.iso` 且非 `--skip-windows` 时，工具不再手动 `wimlib apply`，而是把 ISO 的 `boot.wim`、`install.esd/wim`、`boot`/`efi`、`bootmgr.efi`、`autounattend.xml`、`$OEM$\$$\Setup\Scripts` 部署到 FAT32 启动分区，让 Switch 首次开机进入 **Windows Setup**：自动安装到磁盘 0 分区 2、按 ISO 的 unattend 跳过 OOBE/自动登录，`$OEM$` 携带全部驱动/osenum/SwitchCenter；`autounattend.xml` 追加 `FirstLogonCommands` 与 specialize 阶段的 `bcdedit` 测试模式命令。选择 `.wim`/`.esd`（或 `--skip-windows`）仍走原来的手动 apply 流程。
 
 命令行（测试/自动化）：
 
@@ -63,6 +65,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 - **镜像选择**：`--image` 指定自带 WIM、`--image-index 1`（Enterprise）可正常 apply；GUI 通过 `wimlib info` 列出所有版本供选择。
 - **测试模式**：VHD 实测默认部署后 BCD `testsigning=Yes`、`nointegritychecks=Yes`；`--no-test-mode` 后两项为 `No`，`testmode.on/off` 标记与首次开机脚本逻辑一致。
 - **跳过 OOBE / APPX**：`autounattend.xml`（Panther + Sysprep）、`AutoAdminLogon`、`RunOnce SwitchWOAAppx` → `register-appx.ps1` 已实现；脚本通过 PowerShell 语法检查，未实机验证首次登录注册结果。
+- **ISO Windows Setup 流程**：VHD 现有分区模式已验证 staging（`autounattend.xml` XML 合法、InstallTo=disk0/part2、FirstLogon 驱动/Appx、specialize 测试模式、ISO BCD ramdisk=`boot.wim`、`$OEM$` 完整、clean bl33 在 `wp11`）；**尚未在 Switch 实机跑过 Windows Setup，也未验证 WinPE 对 SD 卡的识别**。若 WinPE 看不到 SD 卡或 Setup 不自动安装，需要回退到手动 apply/账户修复方案。
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。
