@@ -448,6 +448,24 @@ namespace SwitchWOA
                     }
                     else Log("WARN: could not load offline SOFTWARE hive; relying on SetupComplete.cmd");
                 }
+                // One-shot SYSTEM service: enables Administrator + auto-logon after Windows initializes SAM.
+                string sys = wl + ":\\Windows\\System32\\config\\SYSTEM";
+                if (File.Exists(sys))
+                {
+                    int s1 = RunExe("reg.exe", "load HKLM\\SWOA_FLASH_SYS \"" + sys + "\"", null);
+                    if (s1 == 0)
+                    {
+                        string svc = "HKLM\\SWOA_FLASH_SYS\\ControlSet001\\Services\\SwitchWOAFirstBoot";
+                        RunExe("reg.exe", "add " + svc + " /v ImagePath /t REG_EXPAND_SZ /d \"C:\\Windows\\Setup\\Scripts\\SwitchWOAFirstBoot.exe\" /f", null);
+                        RunExe("reg.exe", "add " + svc + " /v Type /t REG_DWORD /d 16 /f", null);
+                        RunExe("reg.exe", "add " + svc + " /v Start /t REG_DWORD /d 2 /f", null);
+                        RunExe("reg.exe", "add " + svc + " /v ErrorControl /t REG_DWORD /d 1 /f", null);
+                        RunExe("reg.exe", "add " + svc + " /v ObjectName /t REG_SZ /d LocalSystem /f", null);
+                        RunExe("reg.exe", "unload HKLM\\SWOA_FLASH_SYS", null);
+                        Log("First-boot service SwitchWOAFirstBoot registered (enables Administrator/auto-logon on first boot)");
+                    }
+                    else Log("WARN: could not load offline SYSTEM hive; first-boot account service not registered");
+                }
             }
             return true;
         }
@@ -605,7 +623,7 @@ namespace SwitchWOA
         public static int RunCli(string[] args, out int exitCode)
         {
             int disk = -1, gb = 256, imgIndex = 2;
-            bool allowFixed = false, yes = false, skipWindows = false, existing = false, testMode = true, manualIso = false;
+            bool allowFixed = false, yes = false, skipWindows = false, existing = false, testMode = true, manualIso = true;
             string image = null, bootLetter = null, winLetter = null;
             for (int i = 0; i < args.Length; i++)
             {
@@ -621,6 +639,7 @@ namespace SwitchWOA
                 else if (args[i] == "--no-test-mode") testMode = false;
                 else if (args[i] == "--test-mode") testMode = true;
                 else if (args[i] == "--manual") manualIso = true;
+                else if (args[i] == "--iso-setup") manualIso = false;
                 else if (args[i] == "--yes") yes = true;
             }
             if (disk < 0) { exitCode = 2; return 0; }
@@ -862,8 +881,8 @@ namespace SwitchWOA
             FlasherCore.InitLog(Path.Combine(FlasherCore.BaseDir, fresh ? "flasher.log" : "flasher-existing.log"));
             Task<bool> t = Task.Factory.StartNew(delegate
             {
-                if (fresh) return FlasherCore.Flash(disk, gb, true, img, idx, false, testMode, false);
-                return FlasherCore.FlashExisting(disk, bp, wp, true, img, idx, false, testMode, false);
+                if (fresh) return FlasherCore.Flash(disk, gb, true, img, idx, false, testMode, true);
+                return FlasherCore.FlashExisting(disk, bp, wp, true, img, idx, false, testMode, true);
             });
             t.ContinueWith(delegate(Task<bool> done)
             {
