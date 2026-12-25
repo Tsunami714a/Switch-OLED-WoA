@@ -38,7 +38,7 @@ static void WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
     ZeroMemory(&pi, sizeof(pi));
     wchar_t cmd[] = L"cmd.exe /c C:\\Windows\\Setup\\Scripts\\firstboot.cmd";
     if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 90000);
+        WaitForSingleObject(pi.hProcess, 900000);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
