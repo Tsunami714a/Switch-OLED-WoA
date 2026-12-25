@@ -23,7 +23,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > 已发布到 GitHub：https://github.com/Tsunami714a/Switch-OLED-WoA ；所有敏感信息已脱敏，详见 `REDACTION.md`。
 
-> **2026-12-25 进度更新（最新）**：功能开发已进入收尾 / 验收阶段。已完成：SwitchCenter 0.19.0 中文界面（已按用户要求移除“驱动”父级页）、开机自启 + 桌面快捷方式 + 单实例唤醒、`swrail 0.7.0`（合并 SwitchJOY 0.6.0；Joy-Con 热插拔已验证）、GPI0/FAN0/CPUC/RTC0/PWRB/SENS 等 ACPI 节点与驱动启用（GPU 资源冲突已修复；风扇温控正常；风扇转速调节已确认可用）、I2C1/I2C2 切到 `1.0.0.14`。按用户确认，底座 USB、OTG、1080p 冷启动已可用。**当前唯一功能主线：底座视频实时热插拔检测 / 自动切屏**；之后是全面回归、文档与发布。已暂缓/可放缓：亮度调节（12/25 决定先放放，UEFI 背光 PWM0 修复已部署未验证）、I2C5、电源键、RTC、传感器；新 HDMI 显示器整屏蓝为独立遗留。完整进度与版本快照见 [`notes/progress-report-20261222.md`](notes/progress-report-20261222.md)；本轮适配记录见 [`notes/adapt-swoa-20261222.md`](notes/adapt-swoa-20261222.md)。
+> **2026-12-25 进度更新**：功能开发已进入收尾 / 验收阶段。已完成：SwitchCenter 0.19.0 中文界面（已按用户要求移除“驱动”父级页）、开机自启 + 桌面快捷方式 + 单实例唤醒、`swrail 0.7.0`（合并 SwitchJOY 0.6.0；Joy-Con 热插拔已验证）、GPI0/FAN0/CPUC/RTC0/PWRB/SENS 等 ACPI 节点与驱动启用（GPU 资源冲突已修复；风扇温控正常；风扇转速调节已确认可用）、I2C1/I2C2 切到 `1.0.0.14`。按用户确认，底座 USB、OTG、1080p 冷启动已可用。已暂缓/可放缓：亮度调节（12/25 决定先放放，UEFI 背光 PWM0 修复已部署未验证）、I2C5、电源键、RTC、传感器；新 HDMI 显示器整屏蓝为独立遗留。完整进度与版本快照见 [`notes/progress-report-20261222.md`](notes/progress-report-20261222.md)；本轮适配记录见 [`notes/adapt-swoa-20261222.md`](notes/adapt-swoa-20261222.md)。
 
 > **2026-12-26 更新**：底座视频实时热插拔 / 自动切屏已完成并实测（常驻 watcher + 0.25 s/1.5 s 去抖 + `osenum -Fast`；实测首次切外屏 2.93 s、重插恢复 4.41 s、拔出回内屏 5.33 s）；显示器休眠时通过 `Online/Connected` 保持外屏并尝试唤醒，不再强制开关显示器。经典 NVIDIA 控制面板（391.35 旧版）实验判定**不可行**（安装器/前两个崩溃可绕过，但运行时需要真实 NVIDIA 显示驱动/COM/NVAPI 栈；现场已恢复），记录见 [`notes/nvcp-20261226.md`](notes/nvcp-20261226.md)。下一目标：一键刷机工具（内置 UEFI + 全部驱动、可设置 Windows 分区大小、选卡自动刷入）。
 
@@ -31,12 +31,14 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > **2026-12-26 收尾更新**：已构建无 Debug UEFI（RELEASE + CLEAN_BOOT + GenFw -z；FD `C91EAB8B…` / bl33 `6E8E1BD8…`，未实机重启验证）；一键刷机工具已做 VHD 冒烟（仅显示内存卡、全新分区/使用现有分区、ISO/WIM/ESD 镜像选择、MBR/FAT32/NTFS、BCD、Windows 11 23H2、驱动/EC/Setup payload）；**内置全部 osenum 底座热插拔脚本并首次开机自动注册 `OsEnumAutoDock`**；**内置 SwitchCenter 控制面板并设置登录自启**；镜像默认使用用户提供的 `Windows11-arm64.iso`（含 `autounattend.xml`，映射到 `Windows\Panther`）。工具在 `build/flasher/`；说明见 [`notes/uefi-clean-20261226.md`](notes/uefi-clean-20261226.md) 与 `build/flasher/README.md`。尚待实机整卡启动、OOBE/驱动首次安装与底座任务/面板自启验收。
 
+> **2026-12-26 状态更正（重要）**：底座 USB（hub / 键鼠 / U盘）、直插 USB-C OTG、1080p 冷启动已按用户确认**可用**；手柄滑轨 `swrail 0.7.0`（合并 SwitchJOY 0.6.0）已部署、Joy-Con 热插拔已由用户确认；底座视频实时热插拔/自动切屏已实测（首次 2.93 s、重插 4.41 s、拔出 5.33 s）。本文件 §1 及历史段落中“底座 USB/OTG 未通、手柄滑轨未部署、热插拔仅脚本窗口内、风扇 100%”等均为 2026-12-19 前后旧记录，**已经过时**；最新状态以 [`STATUS.md`](STATUS.md) 为准。
+
 ## 项目目标
 
 本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：
 
-- **掌机模式**：开机进入桌面、GPU/TDR 稳定、内屏与触摸、60 FPS 桌面、电量/充电、WiFi/SSH、音频/HID、按键/手柄、风扇温控、直插 USB-C OTG 等日常能力。当前主要缺口：风扇仍是 100%、Joy-Con 滑轨驱动未部署、直插 OTG 未通、睡眠/待机策略待完善。
-- **底座模式**：HDMI 视频输出、底座 USB hub/有线网络/键鼠、充电、自动切屏、稳定运行与底座 HDMI 热插入。当前已完成 1920×1080@60Hz 视频输出；热插入在 `auto_dock` 任务窗口内成功一次，但脚本退出后重复插拔不会自动重切。主要缺口：USB hub 仍未枚举、USB hub 热插拔后仍不枚举/需带底座冷启动、无脚本实时自动切屏未实现、自动切 1080p 的冷启动复测未做、风扇温控未接；新 HDMI 显示器整屏蓝是独立问题。
+- **掌机模式**：开机进入桌面、GPU/TDR 稳定、内屏与触摸、60 FPS 桌面、电量/充电、WiFi/SSH、音频/HID、按键/手柄、风扇温控、直插 USB-C OTG 等日常能力。**已解决**：Joy-Con 滑轨（`swrail 0.7.0`，热插拔确认）、OTG 直插、风扇温控/面板调速。剩余暂缓：亮度调光、I2C5、电源键、RTC、传感器；睡眠/待机策略待完善。
+- **底座模式**：HDMI 视频输出、底座 USB hub/有线网络/键鼠、充电、自动切屏、稳定运行与底座 HDMI 热插入。**已解决**：1920×1080@60Hz 视频输出、底座 USB（hub/键鼠/U盘，用户确认）、1080p 冷启动（用户确认）、视频实时热插拔/自动切屏（实测）。剩余：Extend 双屏未实现；新 HDMI 显示器整屏蓝为独立问题；亮度调光暂缓。
 
 具体进度和证据见 `STATUS.md` 及 `notes/`。
 
@@ -50,39 +52,39 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 ## 1. 当前状态（2026-12-19 历史快照）
 
-> 以下 §1 为 2026-12-19 的历史快照；其中“风扇 100%”“Joy-Con 未部署”“底座 USB/OTG 未通”等已被 2026-12-22/25 的进展覆盖，最新状态以 [`notes/progress-report-20261222.md`](notes/progress-report-20261222.md) 为准。
+> 以下 §1 为 2026-12-19 的历史快照；其中“风扇 100%”“Joy-Con 未部署”“底座 USB/OTG 未通”等已被 2026-12-22/25 的进展覆盖，最新状态以 [`STATUS.md`](STATUS.md) 为准。
 
 | 子系统 | 状态 | 说明 |
 |---|---|---|
 | GPU / TDR / KMD 基础 | ✅ 稳定 | 当前 KMD 39.30（`AA6ABA7D`，468,384 B，含只读像素/DC-B trace）+ ARM64 UMD `56143129…`；60 FPS 桌面；`HardwareStatus=0`、`BootGpuMeasuredKhz=729600` |
 | 电池图标 / 充电 | ✅ 已解决 | switchbattery **1.0.0.31 测试版**（`0543E05B`，63,904 B）+ swbatt **v6**（`F09CC217`）；I2C 稳定（`I2C_C000_Timeouts=34928` 不再增长、gauge/charger 0 错误、`PdFailures=0`）；图标/充电状态实时、拔插电正常；当前 `HubResend=0`/`HubResendForce=0` |
-| 风扇 | ⚠️ 仍 100% | 温度回退 40°C 保护；后续接入真实温度 |
+| 风扇 | ✅ 已解决 | `switchfan` 温控正常（43℃ / Duty 55）；面板风扇调速用户确认可用；旧“100% 保护”记录已过时 |
 | 息屏/休眠 | ✅ 已关闭 | `VIDEOIDLE`/`STANDBYIDLE` AC/DC=0，`powercfg /hibernate off` |
 | 底座 DP/EDID 链路 | ✅ 已通 | 带底座实测 `DockHpd=1`、`DockAuxReady=1`、`DockDiscoverMask=3`、`DockConfigured=1`、`DockHubReady=1`；外接显示输出已可用 |
-| 底座 HDMI 视频输出 | ✅ 已解决 | 当前外接显示器 **1920×1080@60Hz** 已由用户目视确认；KMD 39.30 + ARM64 UMD `56143129…`；热插入在 `auto_dock` 窗口内成功一次；`auto_dock` 退出后两次重复插拔未自动重切（07:14 `Selected=0`、`LinkTrained=0`）；冷启动自动复测待做；新 HDMI 显示器整屏蓝是独立未解决问题 |
-| 底座 USB hub | ❌ 未枚举 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub `VID_057E&PID_200C` 仅 PHANTOM；U14 pathmatch 未修好；`HubResend=0`/`HubResendForce=0`、root-hub 重启、HDMI 拔掉、底座彻底断电均无效；dock USB 审计完成（`notes/dock-usb-audit-20261219.md`）：根因候选 UEFI pad 或 D+/D− 硬件；下一步 HOS/L4T golden dump |
-| USB-C OTG 直插 U盘 | ❌ 未通 | 当前直插 `UsbcState=0`、`UsbcBqReg01=0x10`、`UsbcStatus2=0`；port power/SPDSRC 问题仍在排查 |
-| 手柄滑轨（Joy-Con） | ⏳ 开发中 | 目标：掌机直插滑轨即用、不配对。`swrail` 右滑轨驱动已构建（30,112 B，`115A31D3...`）；ACPI/DSDT 编译通过（AML 1,466 B，`367C5800...`）；UEFI 时钟/pinmux 构建中、**未部署** |
+| 底座 HDMI 视频输出 | ✅ 已解决 | 1920×1080@60Hz 用户目视确认；底座视频实时热插拔/自动切屏已实测（2.93 s / 4.41 s / 5.33 s）；1080p 冷启动用户确认；新 HDMI 显示器整屏蓝为独立未解决问题 |
+| 底座 USB hub | ✅ 已解决 | 按用户确认可用（hub / 键鼠 / U盘）；历史排查见 `notes/dock-usb-*.md` |
+| USB-C OTG 直插 U盘 | ✅ 已解决 | 按用户确认可用（直插 U盘）；历史排查见 `notes/progress-report-20261222.md` |
+| 手柄滑轨（Joy-Con） | ✅ 已解决 | `swrail 0.7.0`（合并 SwitchJOY 0.6.0，保留 swrail/swrailsvc）；Joy-Con 热插拔用户确认；面板显示电量/连接状态；见 `notes/swrail-merge-20261222.md` |
 
-**最新状态（2026-12-19）**：UEFI 内屏卡死根因已定位为构建路径长度并修复（当前 SD `bl33.bin` = pathmatch U14 DEBUG `D7BF6FF9…`，内屏正常）；底座 HDMI 视频输出已验证 **1920×1080@60Hz**（KMD 39.30 + ARM64 UMD `56143129…`，用户目视确认）；底座 USB hub 仍未枚举（root port 5 `VID_0000&PID_0002` Problem 43，U14 pathmatch 等均未修好；dock USB 审计已完成，见 `notes/dock-usb-audit-20261219.md`）。详见 `STATUS.md`、`notes/uefi-build-path-hang-20261219.md`、`notes/os-display-39.30-20261219.md`、`notes/dock-usb-20261219.md`。
+**最新状态（2026-12-26）**：底座 HDMI、底座 USB、直插 OTG、1080p 冷启动、手柄滑轨均已解决；底座视频实时热插拔已实测；详见 [`STATUS.md`](STATUS.md) 与 `notes/`。以下 12/19–12/20 更新为历史记录。
 
-> **2026-12-20 更新**：底座 HDMI/DP 热插入在 `auto_dock` 任务窗口内成功一次（06:23 选中外屏）；之后两次重复插拔（`auto_dock` 已结束）没有自动重切，07:14 `DockSelected=0`、`LinkTrained=0`。因此当前**没有**实现无脚本/常驻实时自动切屏；USB hub 热插拔仍不工作。详见 [`notes/dock-hdmi-hotplug-20261220.md`](notes/dock-hdmi-hotplug-20261220.md)。热拔出未单独验证。
+> **2026-12-20 更新（历史，已被 12/26 实时热插拔覆盖）**：当时底座 HDMI/DP 热插入只在 `auto_dock` 任务窗口内成功一次，重复插拔不会自动重切；此后已实现常驻 watcher，实测首次 2.93 s、重插 4.41 s、拔出 5.33 s（见 `notes/realtime-autodock-20261225.md`）。详见 [`notes/dock-hdmi-hotplug-20261220.md`](notes/dock-hdmi-hotplug-20261220.md)。
 
 ### 1.1 现在是否可以正常运行？
 
-**掌机模式可以正常开机进入 Windows 11 桌面并满足基本日常使用（离完整双模式日用基线仍有差距）**：GPU/TDR、60 FPS 桌面、**电池图标/充电**稳定；**底座 HDMI 视频输出已解决（当前显示器 1080p60）**；但**底座 USB hub、直插 U盘 OTG 目前仍不能用**，**手柄滑轨未部署**，**风扇仍 100% 满转**；新 HDMI 显示器整屏蓝为独立问题（暂缓）。
+**掌机与底座双模式日用基线已基本达成（2026-12-26）**：GPU/TDR、60 FPS、电池/充电、风扇温控、Joy-Con 滑轨（热插拔）、底座 HDMI 1080p + 实时自动切屏、底座 USB、直插 OTG、1080p 冷启动均已解决；剩余主要为亮度/I2C5/电源键/RTC/传感器等暂缓项，以及新 HDMI 显示器整屏蓝、Extend 双屏等独立限制。
 
 | 使用场景 | 现在能否正常用 | 说明 |
 |---|---|---|
 | 掌机模式开机 / 桌面 / GPU | ✅ 可以 | KMD 39.30/v232；TDR 已稳定；`tegragpurender` RUNNING |
 | 电池图标 / 充电 | ✅ 正常 | switchbattery **1.0.0.31 测试版** + swbatt v6；I2C 稳定，图标/充电实时，拔插电正常；`ROOT\SWBATT` 第二 Battery 未再出现 |
-| 底座 HDMI 外接显示 | ✅ 已解决 | 当前显示器外接 **1920×1080@60Hz** 已验证；KMD 39.30 + ARM64 UMD `56143129…`；`OsEnumAutoDock` 自动切外屏，脚本 Width 1920（冷启动自动复测待做）；热插入仅在 `auto_dock` 窗口内成功，脚本退出后重复插拔不自动重切 |
-| 底座 USB hub / U盘 / 键盘 | ❌ 还不行 | root port 5 `VID_0000&PID_0002` Problem 43；dock hub 仅 PHANTOM；U14 pathmatch 未修好；HubResend/Force 已关；审计完成，根因候选 UEFI pad 或 D+/D− 硬件 |
-| 直插 U盘（USB-C OTG） | ❌ 还不行 | 5V port power / `PD_CONFIG1.SPDSRC` 未解决；`UsbcState=0`、`UsbcBqReg01=0x10` |
-| 手柄滑轨 Joy-Con（直插、不配对） | ⏳ 还不能用 | `swrail` 右滑轨驱动 + ACPI/DSDT 已构建；UEFI 时钟/pinmux 构建中、未部署 |
-| 风扇 | ⚠️ 可开机但满转 | 100% 保护；真实温度控制未接 |
-| 底座 HDMI/DP 视频热插拔 | ⚠️ 仅脚本窗口内 | 06:23 在 `auto_dock` 窗口内切到外屏；任务结束后两次插拔未自动重切；无脚本实时检测未实现；热拔出未单独验证 |
-| 底座 USB hub 热插拔 | ❌ 仍不支持 | 热插入后 hub 仍 PHANTOM、root port 5 失败；USB hub 测试仍需带底座冷启动 |
+| 底座 HDMI 外接显示 | ✅ 已解决 | **1920×1080@60Hz** 已验证；底座视频实时热插拔/自动切屏已实测；1080p 冷启动用户确认 |
+| 底座 USB hub / U盘 / 键盘 | ✅ 已解决 | 按用户确认可用；历史排查见 `notes/dock-usb-*.md` |
+| 直插 U盘（USB-C OTG） | ✅ 已解决 | 按用户确认可用 |
+| 手柄滑轨 Joy-Con（直插、不配对） | ✅ 已解决 | `swrail 0.7.0`（合并 SwitchJOY 0.6.0）；Joy-Con 热插拔用户确认；面板显示状态/电量 |
+| 风扇 | ✅ 已解决 | `switchfan` 温控正常；面板调速用户确认可用 |
+| 底座 HDMI/DP 视频热插拔 | ✅ 已解决 | 常驻 `run_auto_dock.ps1`；首次 2.93 s、重插 4.41 s、拔出 5.33 s；显示器休眠用 Online/Connected 兜底 |
+| 底座 USB hub 热插拔 | ✅ 已解决 | 按用户确认可用 |
 
 ### 1.2 正在进行的项目与进度
 
@@ -90,12 +92,12 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 | 项目 | 目标 | 进度 | 状态 / 下一步 |
 |---|---|---|---|
-| 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；风扇/真实温度待完善 |
-| 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | **已解决**：1920×1080@60Hz 已验证（KMD 39.30 + ARM64 UMD）；自动切 1080p 冷启动复测待做 |
-| 底座 USB hub | 底座 U盘/键盘枚举 | ~70% | 仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔掉、底座断电均无效；dock USB 审计完成；下一步 HOS/L4T golden dump |
-| 手柄滑轨（Joy-Con） | 掌机直插左右 Joy-Con 即用、不配对 | ~40% | `swrail`（UART，右 UAR2/左 UART-C）已实现并构建；ACPI/DSDT 已编译（`367C5800...`）；UEFI 时钟/pinmux 构建中，**未部署** |
-| 直插 U盘 OTG | USB-C 直插 U盘读写 | ~30% | `SwBatUsbPortInit`/BQ OTG 已加；`PD_CONFIG1.SPDSRC=0xc0e0` 写不进；`DbgStage` 已加，待定位 |
-| 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~20% | 当前 100% 满转；温度回退 40°C 保护 |
+| 掌机模式稳定性 | 开机进桌面、GPU/TDR/电源/电池稳定 | ~95% | 已稳定；剩余亮度/I2C5/电源键/RTC/传感器暂缓 |
+| 底座 HDMI 输出 | 底座 HDMI 1080p60 出图 | ~100% | **已解决**：1080p60 + 实时热插拔/自动切屏 + 冷启动确认 |
+| 底座 USB hub | 底座 U盘/键盘枚举 | ~100% | **已解决**：按用户确认可用 |
+| 手柄滑轨（Joy-Con） | 掌机直插左右 Joy-Con 即用、不配对 | ~100% | **已解决**：`swrail 0.7.0`；热插拔确认 |
+| 直插 U盘 OTG | USB-C 直插 U盘读写 | ~100% | **已解决**：按用户确认可用 |
+| 风扇 / 温控 | 按真实温度调速，退出 100% 保护 | ~100% | **已解决**：温控正常；面板调速可用 |
 | 文档 / 发布 | 资料、证据、补丁可复现 | 完成 | 本仓库已发布；随验证结果持续更新 |
 
 > Switch Lite 适配项目见 [ruje0504-2/mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa)。
@@ -160,7 +162,7 @@ Switch-OLED-WoA/
 - 主机：Nintendo Switch OLED（Aula，Tegra X1+ / T210B01），`RsrcDockChip=0x2120`、`RsrcDockBoardId=0x40000`
 - 系统：Windows 11 ARM64（UEFI = pathmatch U14 DEBUG，基于 `windows-switch` + `usb-win11only`；当前 SD `bl33.bin` `D7BF6FF9…`；UEFI 构建必须保持 20 字符 WORKSPACE 路径，见 `notes/uefi-build-path-hang-20261219.md`）
 - 底座：原装 dock，AC 供电，HDMI 接 Philips 24E2G2200（`PHLC39E`），USB 口接 U盘/键盘
-- 已知限制：**USB hub 热插拔后不枚举**，需要带底座冷启动；**HDMI/DP 热插入只在 `auto_dock` 任务窗口内成功过一次，之后重复插拔不会自动重切**；无脚本实时检测未实现
+- 已知限制：USB hub 热插拔、HDMI/DP 实时热插拔与自动切屏已于 2026-12-22/26 解决（按用户确认 + 实测）；当前限制为 Extend 双屏未实现、新 HDMI 显示器整屏蓝（独立）、亮度/I2C5/电源键/RTC/传感器暂缓
 - 固件：`\tegra210b01_xusb_firmware` 需在 FAT 根（UEFI 加载）
 - KMD：`tegragpurender`（Mesa-based WDDM display/miniport），`ImagePath` 指向 `tegragpurender_v232.sys`
 - 辅助驱动：`switchbattery`（BM92T/BQ24193/gauge/battery class）、`swbatt`（DP rail 供电预置，I2C1-off）、`swhid`
@@ -191,18 +193,16 @@ Switch-OLED-WoA/
 - **独立未解决**：新 HDMI 显示器在 Windows 下整屏蓝（换 720p/1080p 均蓝，OS 截图为正常 1920×1080 桌面）；这是该显示器/EDID/线材/口的独立问题，用户暂缓，不影响当前显示器的视频输出结论。
 - **历史记录（build38 前）**：曾因 `panel_vidpn.c` 的 `recommend_functional` 未填充 `hRecommendedFunctionalVidPn`，OS 不提交 target1；后续 KMD build38/39.30 修复并验证。当前 KMD 单 source，推荐的是**外接单屏**（Extend 双屏不支持）；**禁止**在 `open_port`/`d->Gate` 内停面板（build28/29 曾因此 BSOD）。
 
-### 4.2 USB：dock hub 仍未枚举
+### 4.2 USB：dock hub（已解决，历史记录）
 
-- **最新（2026-12-19）**：根端口 5 `USB\VID_0000&PID_0002\4&355858D2&0&5` Problem 43 / `CM_PROB_FAILED_POST_START`；dock hub `USB\VID_057E&PID_200C\MSFT20FW1000` 仅 PHANTOM；无鼠标/键盘/U 盘 HID。
-- **UEFI U14**：pathmatch U14 `D7BF6FF9…` 已正常开机，但 `XuPads` 修改没有修好 hub；`HubResend=0`/`HubResendForce=0` 冷启动后仍失败；root-hub 重启一次、HDMI 拔掉冷启动、底座彻底断电冷启动均无效。
-- **下一步**：按 dock USB 审计报告先做 HOS 判定与 U7 L4T golden dump（含 UEFI Shell dump）；进行 **USB hub** 测试时不要热插拔底座、不要反复 restart 根 hub；HDMI/DP 热插入仅在 `auto_dock` 窗口内成功，需另行设计无脚本实时检测，详见 `notes/dock-hdmi-hotplug-20261220.md`、`notes/dock-usb-audit-20261219.md`、`notes/dock-usb-20261219.md`。
-- **历史记录**：`DockHubReady=1` 只表示 HubOn ACK，不代表 USB hub 枚举；`HubOn` 只在进入 `SwDockReady` 前发一次，Ready 阶段未必重发；1.0.0.25 曾加重发并后续加入 `HubResendForce` 测试，均未让 hub 枚举；`bm92_dock.h` 与 WinX 上游 HubOn/SwDockHub 状态机相同，无现成完整 dock 实现可复用。
+- **当前状态（2026-12-26）**：底座 USB hub / 键鼠 / U盘已按用户确认可用；不再作为已知问题跟踪。
+- **历史（2026-12-19）**：根端口 5 `VID_0000&PID_0002` Problem 43、dock hub `VID_057E&PID_200C` PHANTOM 等现象；完整排查过程保留在 `notes/dock-usb-audit-20261219.md`、`notes/dock-usb-20261219.md`、`notes/dock-usb-findings.md`。
+- 底座 HDMI/DP 实时热插拔已由常驻 `run_auto_dock.ps1` 解决；见 `notes/realtime-autodock-20261225.md`。
 
-### 4.3 直插 U盘（OTG）备注
+### 4.3 直插 U盘（OTG）（已解决，历史记录）
 
-- `swbatt` 的 port power 旧路径因 I2C1 交给 switchbattery 而停用；switchbattery 里保留 host OTG 路径。
-- 1.0.0.21 加 `SwBatUsbPortInit`（PX3/PK5、BM92T source 配置、BQ OTG），但 `PD_CONFIG1` 的 `SPDSRC` 位写不进去（`UsbPortSrcStatus=0xc0e0`）；1.0.0.23 改为 best-effort；1.0.0.24 加 `DbgStage` 阶段 trace；1.0.0.25 继续保留。
-- 直插时 `UsbcState=0`、`UsbcStatus1=0x4580`、`UsbcStatus2=0`、`UsbcBqReg01=0x10`。与底座问题分开跟踪。
+- **当前状态（2026-12-26）**：直插 USB-C OTG U盘已按用户确认可用；不再作为已知问题跟踪。
+- **历史（2026-12-19）**：`PD_CONFIG1.SPDSRC` 写不进、`UsbcState=0` 等排查记录保留在 `notes/progress-report-20261222.md` 及各阶段笔记中。
 
 ---
 
@@ -246,10 +246,12 @@ Switch-OLED-WoA/
 ## 8. 尚未完成 / 下一步
 
 - [x] 底座 HDMI 视频输出：**1920×1080@60Hz 已验证**（KMD 39.30 + ARM64 UMD `56143129…`；DWM 稳定；用户目视确认）；
-- [ ] 自动切外屏 1080p 冷启动复测（`run_auto_dock.ps1 -Width 1920`）；
-- [ ] 底座 USB hub：仍未枚举；U14 pathmatch、HubResend/HubResendForce=0、root-hub 重启、HDMI 拔出、底座断电均无效；dock USB 审计已完成，下一步 HOS 判定与 U7 L4T golden dump；
-- [ ] 直插 U盘 OTG：解决 SPDSRC/PX3/PK5/BQ boost 与 host 判定；
-- [ ] 手柄滑轨 Joy-Con 直插；
-- [ ] 风扇真实温度接入；
+- [x] 底座视频实时热插拔/自动切屏（实测 2.93 s / 4.41 s / 5.33 s）；1080p 冷启动用户确认；
+- [x] 底座 USB hub / 键鼠 / U盘（按用户确认可用）；
+- [x] 直插 U盘 OTG（按用户确认可用）；
+- [x] 手柄滑轨 Joy-Con（`swrail 0.7.0`，热插拔用户确认）；
+- [x] 风扇温控与面板调速（`switchfan`，Duty 55，面板调速确认）；
 - [ ] 控制面板彩蛋（后期与性能优化一起）：识别 GPU；显示拓扑（内部 OLED + 底座 HDMI）；电源模式映射到 KMD `GpuDvfsMode`；不做其他 3D 功能；
 - [ ] 新 HDMI 显示器整屏蓝（独立问题，暂缓）；
+- [ ] 亮度调光（暂缓；clean UEFI 已含背光 PWM0 路由修复，待实机验证）；
+- [ ] 一键刷机工具真实整卡首次开机 / 自动部署验收（clean UEFI、OOBE、驱动、底座任务、SwitchCenter 自启）；
