@@ -2,6 +2,16 @@
 
 Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 的整机驱动移植、实机验证记录与一键刷机工具。
 
+## 下载：一键刷机 v0.1.0（实机验证版）
+
+**[前往 GitHub Releases 下载](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/tag/v0.1.0)**
+
+- [SwitchWOAFlasher-v0.1.0.zip 直链](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/download/v0.1.0/SwitchWOAFlasher-v0.1.0.zip)（123,306,621 B，SHA-256 `fa619b3ff88d6f74c2deb3fc92657639a78796c761aa9918c98c019d0e49392d`）
+- [SHA256SUMS.txt](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/download/v0.1.0/SHA256SUMS.txt)
+- [发布说明](flasher/RELEASE-v0.1.0.md)
+
+> 发布包包含 Flasher、完整驱动/脚本/依赖与许可证，**不包含 Microsoft Windows ISO**；请自备 Windows 11 ARM64 镜像，在 GUI 中点击“选择镜像…”。
+
 > **先看状态**：当前版本、已验证能力和遗留项以 [`STATUS.md`](STATUS.md) 为准。
 >
 > **一键刷机**：用法和最终 payload 口径以 [`flasher/README.md`](flasher/README.md) 为准。
