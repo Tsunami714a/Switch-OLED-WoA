@@ -15,6 +15,8 @@
 
 ## 特别鸣谢
 
+- **L4T / Linux for Tegra、Switchroot、CTCaer 与 hekate 社区**：为 Switch 上的引导、时钟/供电/PMIC、显示、输入与外设驱动提供了基础实现和实机验证路径。没有这些开源工作，本项目无法把 Windows on ARM 在这台设备上真正带起来。
+- **骁龙 845 WoA 社区**：`MahanYTT/s23-windows-11`、`WOA-Project/windows_silicon_qcom_napali` 等先行项目在非标准 ARM 硬件上摸索 ACPI、设备枚举、固件与 Windows 驱动适配，为本项目提供了关键参考。没有 L4T 与骁龙 845 WoA 这些前人和社区的工作，就没有现在能启动的 Switch WoA。
 - 特别感谢 **ruje0504-2**（[mesa-switch-woa](https://github.com/ruje0504-2/mesa-switch-woa) 的作者）开放 GM20B WDDM KMD、`tgd3d` 与 Mesa NVK。上游提供了起点与部分底层基础；当时拿到的 GPU 部分只是一个有基础但远不完善的雏形；**整套 GPU 驱动栈的 OLED bring-up 和深度改造由本项目主导完成**：GPU 的 ACPI/资源、供电/时钟/PMIC 桥接、WDDM 合规、TDR、KMD 39.30 高度重构、UMD ARM64 重新构建与关键兼容修复、60 FPS 桌面与底座显示等。
 
 ## 许可证

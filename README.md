@@ -63,8 +63,10 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 早期 `docs/`、`reports/`、`notes/` 中出现的旧 KMD（如 `0.1.0.213` trace 构建）、旧 debug UEFI `DF3FAC40…`、早期 clean `6E8E…`、旧驱动版本、旧 WiFi/NVCP/调光结论，均为当时的开发快照。它们保留用于溯源与失败路径记录；当前版本和验证状态只看 `STATUS.md`、`flasher/README.md` 与本轮修复 note。
 
-## 来源与许可证
+## 来源、致谢与许可证
 
+- **没有 L4T 和骁龙 845 WoA 这些前人与社区铺的路，就没有现在能在 Switch 上启动的 Switch WoA。** 从引导链、ACPI/设备枚举、时钟与供电、显示/PMIC/输入驱动，到 WDDM/Windows on ARM 的调试经验，本项目大量受益于这些公开成果。相关线索见 `docs/参考_Snapdragon_WoA驱动要点.txt` 与 `notes/controller-l4t.md`。
+- L4T / Switchroot / CTCaer 与 hekate 社区提供了 Linux for Tegra、L4T 内核及引导/硬件参考；骁龙 845 WoA 项目（如 `MahanYTT/s23-windows-11`、`WOA-Project/windows_silicon_qcom_napali`）提供了在非标准 ARM 硬件上移植 Windows 的先行实践与驱动参考。感谢所有早期的移植者、逆向分析者和测试者。
 - GPU 驱动栈的基础来自 [`ruje0504-2/mesa-switch-woa`](https://github.com/ruje0504-2/mesa-switch-woa)，本项目完成 OLED bring-up、KMD 改造、UMD ARM64/ARM64EC 适配与底座/面板集成；其他上游来源见 `NOTICE.md`。
 - 驱动源码许可证以各文件 SPDX/版权头及 `LICENSES/` 为准。本项目文档的许可证仍待维护者确认（建议 MIT 或 CC-BY-4.0）。
 - 本项目是硬件 bring-up 实验，按“现状”提供；刷机、驱动替换、注册表或 UEFI 修改风险由操作者自行承担。
