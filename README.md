@@ -23,6 +23,8 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 > 已发布到 GitHub：https://github.com/Tsunami714a/Switch-OLED-WoA ；所有敏感信息已脱敏，详见 `REDACTION.md`。
 
+> **2026-12-25 进度更新（最新）**：功能开发已进入收尾 / 验收阶段。已完成：SwitchCenter 0.19.0 中文界面（已按用户要求移除“驱动”父级页）、开机自启 + 桌面快捷方式 + 单实例唤醒、`swrail 0.7.0`（合并 SwitchJOY 0.6.0；Joy-Con 热插拔已验证）、GPI0/FAN0/CPUC/RTC0/PWRB/SENS 等 ACPI 节点与驱动启用（GPU 资源冲突已修复；风扇温控正常；风扇转速调节已确认可用）、I2C1/I2C2 切到 `1.0.0.14`。按用户确认，底座 USB、OTG、1080p 冷启动已可用。**当前唯一功能主线：底座视频实时热插拔检测 / 自动切屏**；之后是全面回归、文档与发布。已暂缓/可放缓：亮度调节（12/25 决定先放放，UEFI 背光 PWM0 修复已部署未验证）、I2C5、电源键、RTC、传感器；新 HDMI 显示器整屏蓝为独立遗留。完整进度与版本快照见 [`notes/progress-report-20261222.md`](notes/progress-report-20261222.md)；本轮适配记录见 [`notes/adapt-swoa-20261222.md`](notes/adapt-swoa-20261222.md)。
+
 ## 项目目标
 
 本仓库的主体是**整台 Switch OLED 在 Windows 11 ARM64 上的可用性**，不是只做底座。目标是让 **掌机模式** 和 **底座模式** 都达到日常使用基线：
@@ -40,7 +42,9 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 ---
 
-## 1. 当前状态（2026-12-19 更新）
+## 1. 当前状态（2026-12-19 历史快照）
+
+> 以下 §1 为 2026-12-19 的历史快照；其中“风扇 100%”“Joy-Con 未部署”“底座 USB/OTG 未通”等已被 2026-12-22/25 的进展覆盖，最新状态以 [`notes/progress-report-20261222.md`](notes/progress-report-20261222.md) 为准。
 
 | 子系统 | 状态 | 说明 |
 |---|---|---|
