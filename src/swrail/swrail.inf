@@ -1,63 +1,83 @@
-; swrail.inf - Switch OLED Joy-Con rail driver (UART, no Bluetooth)
-; Right rail: ACPI\NVDA0100 (UAR2, UART-B 0x70006040)
-; Left rail : ACPI\SWOA0E01 (new OLED UART-C node; see patches/swrail-acpi-left.patch)
+;
+; swrail.inf - SwitchWOA Joy-Con rails (merged SwitchJOY 0.6.0 base)
+; One device on ACPI\NVDA0100; the driver maps UART-B (right) and UART-C (left),
+; clocks, pinmux and GPIO itself, so no new UEFI node is needed.
+;
+
 [Version]
-Signature="$WINDOWS NT$"
-Class=HIDClass
-ClassGuid={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
-Provider=%Provider%
-CatalogFile=swrail.cat
-DriverVer=12/18/2026,0.1.0.0
-PnpLockdown=1
-
-[Manufacturer]
-%Provider%=Models,NTarm64
-
-[Models.NTarm64]
-%RightDevice%=Rail,ACPI\NVDA0100
-%LeftDevice%=Rail,ACPI\SWOA0E01
-
-[Rail.NT]
-CopyFiles=DriverFiles
-
-[Rail.NT.HW]
-AddReg=Hardware
-
-[Hardware]
-HKR,,LowerFilters,0x00010000,"vhf"
-HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
-
-[Rail.NT.Services]
-AddService=swrail,0x00000002,Service
-
-[Service]
-DisplayName=%ServiceName%
-ServiceType=1
-StartType=3
-ErrorControl=1
-ServiceBinary=%13%\swrail.sys
-
-[Rail.NT.Wdf]
-KmdfService=swrail,Framework
-
-[Framework]
-KmdfLibraryVersion=1.15
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %Mfg%
+CatalogFile = swrail.cat
+DriverVer   = 12/22/2026,0.7.0.0
+PnpLockdown = 1
 
 [DestinationDirs]
-DriverFiles=13
-
-[DriverFiles]
-swrail.sys
+DefaultDestDir = 12
+SwRail_SvcCopy  = 13
 
 [SourceDisksNames]
-1=%Disk%,,,
+1 = %DiskName%
 
 [SourceDisksFiles]
-swrail.sys=1
+swrail.sys = 1
+swrailsvc.exe = 1
+
+[Manufacturer]
+%Mfg% = Std, NTarm64
+
+[Std.NTarm64]
+%DeviceDesc% = SwRail_Inst, ACPI\NVDA0100
+
+[SwRail_Inst.NT]
+CopyFiles = SwRail_Copy, SwRail_SvcCopy
+
+[SwRail_Copy]
+swrail.sys
+
+[SwRail_SvcCopy]
+swrailsvc.exe
+
+[SwRail_Inst.NT.HW]
+AddReg = SwRail_HwReg
+
+; Gamepad/mouse input is exposed through VHF: vhf.sys sits below this driver.
+[SwRail_HwReg]
+HKR,,"LowerFilters",0x00010000,"vhf"
+; XInput clients run as normal users, including Store apps.
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)(A;;GRGW;;;AC)"
+
+[SwRail_Inst.NT.Services]
+AddService = swrail, 0x00000002, SwRail_Service
+; Registers a Joy-Con with Bluetooth when it is put on the rail; 0x800 = start now.
+AddService = swrailsvc, 0x00000800, SwRail_UserService
+
+[SwRail_Service]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\swrail.sys
+
+[SwRail_UserService]
+DisplayName   = %UserServiceDesc%
+Description   = %UserServiceText%
+ServiceType   = 0x10
+StartType     = 2
+ErrorControl  = 1
+ServiceBinary = %13%\swrailsvc.exe
+
+[SwRail_Inst.NT.Wdf]
+KmdfService = swrail, SwRail_WdfSection
+
+[SwRail_WdfSection]
+KmdfLibraryVersion = 1.15
 
 [Strings]
-Provider="SwitchWOA"
-ServiceName="Switch OLED Joy-Con Rail"
-RightDevice="Switch Right Joy-Con Rail (UART-B)"
-LeftDevice="Switch Left Joy-Con Rail (UART-C)"
-Disk="Switch OLED Rail Driver"
+Mfg         = "SwitchWOA"
+DiskName    = "SwitchWOA Joy-Con"
+DeviceDesc  = "Nintendo Switch Joy-Con rails"
+ServiceDesc = "Nintendo Switch Joy-Con rails"
+UserServiceDesc = "SwitchWOA Joy-Con wireless"
+UserServiceText = "Registers a Joy-Con with Bluetooth when it is put on the rail, and makes it part of the gamepad while it is wireless."

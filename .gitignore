@@ -49,3 +49,7 @@ build/
 *.tmp
 *.bak
 *~
+
+# swrail backup snapshots (kept locally)
+src/swrail/pre-merge-*/
+src/swrail/*.before-*
