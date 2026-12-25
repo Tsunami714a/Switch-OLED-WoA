@@ -362,6 +362,95 @@ namespace SwitchWOA
             return true;
         }
 
+        private static Version InfVersion(string dir)
+        {
+            try
+            {
+                string inf = Directory.GetFiles(dir, "*.inf").FirstOrDefault();
+                if (inf == null) return new Version(0, 0, 0, 0);
+                foreach (string raw in File.ReadAllLines(inf))
+                {
+                    string line = raw.Trim();
+                    if (line.StartsWith("DriverVer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int eq = line.IndexOf('=');
+                        if (eq >= 0)
+                        {
+                            string[] parts = line.Substring(eq + 1).Split(',');
+                            if (parts.Length >= 2)
+                            {
+                                Version v;
+                                if (Version.TryParse(parts[1].Trim(), out v)) return v;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return new Version(0, 0, 0, 0);
+        }
+
+        // Offline: trust test certs + add latest driver of each device to the image's DriverStore.
+        private static bool InjectOffline(string wl, bool testMode)
+        {
+            try
+            {
+                string scripts = wl + ":\\Windows\\Setup\\Scripts";
+                Directory.CreateDirectory(scripts);
+                string soft = wl + ":\\Windows\\System32\\config\\SOFTWARE";
+                if (File.Exists(soft))
+                {
+                    int c = RunExe("reg.exe", "load HKLM\\SWOA_CERT \"" + soft + "\"", null);
+                    if (c == 0)
+                    {
+                        string cdir = Path.Combine(PayloadDir, "setup", "certreg");
+                        if (Directory.Exists(cdir))
+                        {
+                            foreach (string reg in Directory.GetFiles(cdir, "*.reg")) RunExe("reg.exe", "import \"" + reg + "\"", null);
+                        }
+                        RunExe("reg.exe", "unload HKLM\\SWOA_CERT", null);
+                        Log("Offline test certificates imported into image");
+                    }
+                    else Log("WARN: could not load offline SOFTWARE hive for cert import");
+                }
+
+                string drvRoot = Path.Combine(PayloadDir, "setup", "drivers");
+                string[] order = new string[] { "tegra210i2c", "tegra210gpio", "switchbattery", "switchfan", "switchcpu", "switchrtc", "switchsensor", "switchpwrbtn", "swhid", "swrail", "switchtouch", "switchaudio", "switchbt", "switchwifi", "tegragpurender" };
+                string tmp = Path.Combine(Path.GetTempPath(), "swoa-drv-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tmp);
+                int selected = 0;
+                foreach (string prefix in order)
+                {
+                    string[] cands = Directory.GetDirectories(drvRoot, prefix + ".inf*");
+                    if (cands.Length == 0) continue;
+                    string best = cands[0]; Version bestV = InfVersion(best);
+                    for (int i = 1; i < cands.Length; i++)
+                    {
+                        Version v = InfVersion(cands[i]);
+                        if (v > bestV) { best = cands[i]; bestV = v; }
+                    }
+                    CopyDir(best, Path.Combine(tmp, Path.GetFileName(best)));
+                    selected++;
+                    Log("offline driver " + prefix + " -> " + Path.GetFileName(best) + " v" + bestV);
+                }
+                if (selected == 0) { Log("WARN: no offline drivers selected"); return false; }
+
+                string dism = Path.Combine(Environment.SystemDirectory, "dism.exe");
+                string dlog = Path.Combine(BaseDir, "dism-drivers.log");
+                int rc = RunExe(dism, "/Image:" + wl + ":\\ /Add-Driver /Driver:\"" + tmp + "\" /Recurse /ForceUnsigned /LogPath:\"" + dlog + "\"", null);
+                Log("DISM offline driver injection exit=" + rc);
+                try { Directory.Delete(tmp, true); } catch { }
+                if (rc == 0)
+                {
+                    File.WriteAllText(Path.Combine(scripts, "drivers.offline"), "ok\r\n", Encoding.ASCII);
+                    Log("Offline driver injection complete; drivers.offline marker written");
+                    return true;
+                }
+                return false;
+            }
+            catch (Exception ex) { Log("WARN: offline driver injection failed: " + ex.Message); return false; }
+        }
+
         private static bool InstallCommon(string fl, string wl, string imagePath, int imageIndex, bool skipWindows, bool testMode)
         {
             string actualImage = null, unattendPath = null;
@@ -402,6 +491,8 @@ namespace SwitchWOA
                     File.Copy(unattendPath, wl + ":\\Windows\\System32\\Sysprep\\unattend.xml", true);
                     Log("autounattend.xml copied to Windows\\Panther and Sysprep (skip OOBE / auto-logon)");
                 }
+                // Offline trust certs + inject latest drivers so first boot has touch/USB/storage drivers ready.
+                if (!InjectOffline(wl, testMode)) Log("WARN: offline driver injection failed; setup-drivers will install drivers at first logon");
             }
             else Log("SKIP Windows image apply (test mode)");
 

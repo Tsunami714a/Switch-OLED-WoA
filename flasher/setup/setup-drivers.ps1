@@ -36,6 +36,9 @@ foreach ($n in $copyNames) {
 }
 
 # 4) Driver packages. I2C first so the dependent devices can bind.
+if (Test-Path (Join-Path $here 'drivers.offline')) {
+    Log 'drivers pre-injected offline; skip pnputil'
+} else {
 $drvRoot = Join-Path $here 'drivers'
 $order = @('tegra210i2c', 'tegra210gpio', 'switchbattery', 'switchfan', 'switchcpu',
            'switchrtc', 'switchsensor', 'switchpwrbtn', 'swhid', 'swrail', 'switchtouch',
@@ -62,7 +65,6 @@ foreach ($prefix in $order) {
         $dirs += $best
     }
 }
-$dirs += @(Get-ChildItem $drvRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $order -notcontains ($_.Name -replace '\.inf.*$', '') })
 $seen = @{}
 foreach ($d in $dirs) {
     if ($seen.ContainsKey($d.FullName)) { continue }
@@ -71,6 +73,7 @@ foreach ($d in $dirs) {
     if (-not $inf) { continue }
     $o = & pnputil.exe /add-driver $inf.FullName /install 2>&1 | Out-String
     Log ('== ' + $d.Name + ' :: ' + (($o -split "`r?`n") | Where-Object { $_ -match 'Added|added|Installed|error|failed|成功|失败' } | Select-Object -First 2 | ForEach-Object { $_.Trim() }) -join ' | ')
+}
 }
 
 # 5) Force UserModeDriverName to the System32 ARM64X forwarder (not the DriverStore stub).
