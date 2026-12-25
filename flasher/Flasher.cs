@@ -346,7 +346,23 @@ namespace SwitchWOA
             throw new Exception("无法给分区 " + part.PartitionNumber + " 分配盘符");
         }
 
-        private static bool InstallCommon(string fl, string wl, string imagePath, int imageIndex, bool skipWindows)
+        private static bool ApplyTestMode(string bcd, bool enable)
+        {
+            string v = enable ? "on" : "off";
+            int r1 = RunCmd("bcdedit.exe /store \"" + bcd + "\" /set {bootmgr} testsigning " + v + " >> \"" + LogFile + "\" 2>&1");
+            int r2 = RunCmd("bcdedit.exe /store \"" + bcd + "\" /set {bootmgr} nointegritychecks " + v + " >> \"" + LogFile + "\" 2>&1");
+            int r3 = RunCmd("bcdedit.exe /store \"" + bcd + "\" /set {default} testsigning " + v + " >> \"" + LogFile + "\" 2>&1");
+            int r4 = RunCmd("bcdedit.exe /store \"" + bcd + "\" /set {default} nointegritychecks " + v + " >> \"" + LogFile + "\" 2>&1");
+            string txt = RunCapture("bcdedit.exe", "/store \"" + bcd + "\" /enum {bootmgr}");
+            bool ts = System.Text.RegularExpressions.Regex.IsMatch(txt, @"testsigning\s+Yes", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            bool ni = System.Text.RegularExpressions.Regex.IsMatch(txt, @"nointegritychecks\s+Yes", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            Log("Test mode requested=" + enable + "; BCD testsigning=" + ts + " nointegritychecks=" + ni);
+            if (r1 != 0 || r2 != 0 || r3 != 0 || r4 != 0) { Log("ERROR: bcdedit test-mode command failed"); return false; }
+            if (enable != ts || enable != ni) { Log("ERROR: BCD test-mode verification mismatch"); return false; }
+            return true;
+        }
+
+        private static bool InstallCommon(string fl, string wl, string imagePath, int imageIndex, bool skipWindows, bool testMode)
         {
             string actualImage = null, unattendPath = null;
             try { actualImage = ResolveImage(imagePath, out unattendPath); }
@@ -387,6 +403,17 @@ namespace SwitchWOA
             }
             else Log("SKIP Windows image apply (test mode)");
 
+            // Test signing: default on after image deployment (testsigning + nointegritychecks).
+            if (!ApplyTestMode(fl + ":\\EFI\\Microsoft\\Boot\\BCD", testMode)) return false;
+            try
+            {
+                string scriptDir = wl + ":\\Windows\\Setup\\Scripts";
+                Directory.CreateDirectory(scriptDir);
+                string marker = Path.Combine(scriptDir, testMode ? "testmode.on" : "testmode.off");
+                File.WriteAllText(marker, testMode ? "on\r\n" : "off\r\n", Encoding.ASCII);
+            }
+            catch (Exception ex) { Log("WARN: could not write test-mode marker: " + ex.Message); }
+
             // Driver/setup payload.
             string setupDst = wl + ":\\Windows\\Setup\\Scripts";
             CopyDir(Path.Combine(PayloadDir, "setup"), setupDst);
@@ -420,7 +447,7 @@ namespace SwitchWOA
         }
 
         // Fresh flash: wipe disk, MBR SWOA, FAT32 + NTFS, format via fat32format, install.
-        public static bool Flash(int diskIndex, int winGB, bool allowFixed, string imagePath, int imageIndex, bool skipWindows)
+        public static bool Flash(int diskIndex, int winGB, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode)
         {
             try
             {
@@ -461,7 +488,7 @@ namespace SwitchWOA
                 RunCmd("label " + fl + ": SWITCH SD >> \"" + LogFile + "\" 2>&1");
                 Log("FAT32 formatted");
 
-                bool ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows);
+                bool ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows, testMode);
                 try { Directory.Delete(tmp, true); } catch { }
                 if (ok) Log("DONE: fresh flash complete. Reboot the Switch and boot Windows.");
                 return ok;
@@ -470,7 +497,7 @@ namespace SwitchWOA
         }
 
         // Existing partitions: keep partition table, format only Windows partition, copy boot files, install.
-        public static bool FlashExisting(int diskIndex, PartitionInfo bootPart, PartitionInfo winPart, bool allowFixed, string imagePath, int imageIndex, bool skipWindows)
+        public static bool FlashExisting(int diskIndex, PartitionInfo bootPart, PartitionInfo winPart, bool allowFixed, string imagePath, int imageIndex, bool skipWindows, bool testMode)
         {
             try
             {
@@ -490,7 +517,7 @@ namespace SwitchWOA
                 if (frc != 0) { Log("ERROR: formatting Windows partition failed; exit=" + frc); return false; }
                 Log("Windows partition formatted: " + wl + ":");
 
-                bool ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows);
+                bool ok = InstallCommon(fl, wl, imagePath, imageIndex, skipWindows, testMode);
                 if (ok) Log("DONE: existing-partition flash complete. Reboot the Switch and boot Windows.");
                 return ok;
             }
@@ -500,7 +527,7 @@ namespace SwitchWOA
         public static int RunCli(string[] args, out int exitCode)
         {
             int disk = -1, gb = 256, imgIndex = 2;
-            bool allowFixed = false, yes = false, skipWindows = false, existing = false;
+            bool allowFixed = false, yes = false, skipWindows = false, existing = false, testMode = true;
             string image = null, bootLetter = null, winLetter = null;
             for (int i = 0; i < args.Length; i++)
             {
@@ -513,6 +540,8 @@ namespace SwitchWOA
                 else if (args[i] == "--allow-fixed") allowFixed = true;
                 else if (args[i] == "--skip-windows") skipWindows = true;
                 else if (args[i] == "--existing") existing = true;
+                else if (args[i] == "--no-test-mode") testMode = false;
+                else if (args[i] == "--test-mode") testMode = true;
                 else if (args[i] == "--yes") yes = true;
             }
             if (disk < 0) { exitCode = 2; return 0; }
@@ -526,9 +555,9 @@ namespace SwitchWOA
                 PartitionInfo bp = parts.FirstOrDefault(delegate(PartitionInfo p) { return string.Equals(p.Letter, bootLetter, StringComparison.OrdinalIgnoreCase); });
                 PartitionInfo wp = parts.FirstOrDefault(delegate(PartitionInfo p) { return string.Equals(p.Letter, winLetter, StringComparison.OrdinalIgnoreCase); });
                 if (bp == null || wp == null) { Log("ERROR: selected partition letter not found on disk " + disk); exitCode = 2; return 0; }
-                ok = FlashExisting(disk, bp, wp, allowFixed, image, imgIndex, skipWindows);
+                ok = FlashExisting(disk, bp, wp, allowFixed, image, imgIndex, skipWindows, testMode);
             }
-            else ok = Flash(disk, gb, allowFixed, image, imgIndex, skipWindows);
+            else ok = Flash(disk, gb, allowFixed, image, imgIndex, skipWindows, testMode);
             exitCode = ok ? 0 : 1;
             return 0;
         }
@@ -539,7 +568,7 @@ namespace SwitchWOA
         private ComboBox diskBox, modeBox, bootPartBox, winPartBox, imageIndexBox;
         private NumericUpDown winGb;
         private Label info, warn, status, imagePathLabel;
-        private CheckBox confirm;
+        private CheckBox confirm, testModeBox;
         private Button startBtn, refreshBtn, chooseImageBtn;
         private ProgressBar bar;
         private TextBox logBox;
@@ -552,7 +581,7 @@ namespace SwitchWOA
         public FlasherForm()
         {
             Text = "Switch OLED · Windows 11 ARM64 一键刷机";
-            ClientSize = new Size(740, 650);
+            ClientSize = new Size(740, 690);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -604,13 +633,19 @@ namespace SwitchWOA
             Label lii = new Label(); lii.Text = "版本："; lii.SetBounds(585, 276, 40, 22); Controls.Add(lii);
             imageIndexBox = new ComboBox(); imageIndexBox.DropDownStyle = ComboBoxStyle.DropDownList; imageIndexBox.SetBounds(625, 273, 80, 26); Controls.Add(imageIndexBox);
 
-            startBtn = new Button(); startBtn.Text = "开始刷机"; startBtn.SetBounds(22, 312, 160, 36); startBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold); startBtn.Enabled = false;
+            testModeBox = new CheckBox();
+            testModeBox.Text = "部署完成后开启测试模式（testsigning + nointegritychecks，默认开启）";
+            testModeBox.SetBounds(22, 305, 560, 24);
+            testModeBox.Checked = true;
+            Controls.Add(testModeBox);
+
+            startBtn = new Button(); startBtn.Text = "开始刷机"; startBtn.SetBounds(22, 345, 160, 36); startBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold); startBtn.Enabled = false;
             startBtn.Click += delegate { DoFlash(); }; Controls.Add(startBtn);
-            bar = new ProgressBar(); bar.SetBounds(200, 322, 505, 18); bar.Style = ProgressBarStyle.Marquee; bar.MarqueeAnimationSpeed = 0; Controls.Add(bar);
-            status = new Label(); status.Text = "就绪"; status.SetBounds(200, 345, 505, 20); status.ForeColor = Color.DimGray; Controls.Add(status);
+            bar = new ProgressBar(); bar.SetBounds(200, 355, 505, 18); bar.Style = ProgressBarStyle.Marquee; bar.MarqueeAnimationSpeed = 0; Controls.Add(bar);
+            status = new Label(); status.Text = "就绪"; status.SetBounds(200, 378, 505, 20); status.ForeColor = Color.DimGray; Controls.Add(status);
 
             logBox = new TextBox(); logBox.Multiline = true; logBox.ScrollBars = ScrollBars.Vertical; logBox.ReadOnly = true;
-            logBox.SetBounds(22, 375, 696, 260); logBox.BackColor = Color.FromArgb(248, 248, 248);
+            logBox.SetBounds(22, 410, 696, 260); logBox.BackColor = Color.FromArgb(248, 248, 248);
             logBox.Font = new Font("Consolas", 8f); Controls.Add(logBox);
 
             imagePath = FlasherCore.DefaultImage;
@@ -738,17 +773,18 @@ namespace SwitchWOA
                 : "不会重新分区。将格式化 Windows 分区 " + wp + "\r\n并把启动文件写入 " + bp + "。\r\n\r\n继续？";
             if (MessageBox.Show(msg, "确认刷机", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             startBtn.Enabled = false; refreshBtn.Enabled = false; chooseImageBtn.Enabled = false;
-            diskBox.Enabled = false; modeBox.Enabled = false; winGb.Enabled = false; bootPartBox.Enabled = false; winPartBox.Enabled = false; imageIndexBox.Enabled = false; confirm.Enabled = false;
+            diskBox.Enabled = false; modeBox.Enabled = false; winGb.Enabled = false; bootPartBox.Enabled = false; winPartBox.Enabled = false; imageIndexBox.Enabled = false; confirm.Enabled = false; testModeBox.Enabled = false;
             bar.MarqueeAnimationSpeed = 30; status.Text = "正在刷机，请勿拔出内存卡 ...";
             logBox.Clear();
             FlasherCore.Sink = delegate(string s) { try { BeginInvoke(new Action(delegate { logBox.AppendText(s + "\r\n"); })); } catch { } };
             int disk = d.Index, gb = (int)winGb.Value, idx = im.Index;
+            bool testMode = testModeBox.Checked;
             string img = imagePath;
             FlasherCore.InitLog(Path.Combine(FlasherCore.BaseDir, fresh ? "flasher.log" : "flasher-existing.log"));
             Task<bool> t = Task.Factory.StartNew(delegate
             {
-                if (fresh) return FlasherCore.Flash(disk, gb, true, img, idx, false);
-                return FlasherCore.FlashExisting(disk, bp, wp, true, img, idx, false);
+                if (fresh) return FlasherCore.Flash(disk, gb, true, img, idx, false, testMode);
+                return FlasherCore.FlashExisting(disk, bp, wp, true, img, idx, false, testMode);
             });
             t.ContinueWith(delegate(Task<bool> done)
             {
@@ -758,7 +794,7 @@ namespace SwitchWOA
                     {
                         bar.MarqueeAnimationSpeed = 0;
                         status.Text = done.Result ? "刷机完成，重启 Switch 后进入 Windows。" : "刷机失败，查看日志。";
-                        refreshBtn.Enabled = true; chooseImageBtn.Enabled = true; diskBox.Enabled = true; modeBox.Enabled = true; imageIndexBox.Enabled = true; confirm.Enabled = true; confirm.Checked = false;
+                        refreshBtn.Enabled = true; chooseImageBtn.Enabled = true; diskBox.Enabled = true; modeBox.Enabled = true; imageIndexBox.Enabled = true; confirm.Enabled = true; confirm.Checked = false; testModeBox.Enabled = true;
                         UpdateMode();
                         MessageBox.Show(done.Result ? "刷机完成。\r\n重启 Switch 并选择 Windows 11 ARM64。\r\n首次进入系统会自动安装驱动。" : "刷机失败。\r\n请查看日志：" + FlasherCore.LogFile,
                             "SwitchWOA Flasher", MessageBoxButtons.OK, done.Result ? MessageBoxIcon.Information : MessageBoxIcon.Error);

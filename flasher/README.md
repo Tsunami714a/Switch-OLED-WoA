@@ -24,18 +24,22 @@ test-logs/                    # VHD 测试日志
 5. 勾选确认 → 开始刷机 → 二次确认。
 6. 完成后重启 Switch，Hekate 选 `Windows 11 ARM64`。
 
+> **测试模式（默认开启）**：界面“部署完成后开启测试模式（testsigning + nointegritychecks，默认开启）”默认勾选；部署完镜像后后端会显式写 BCD 的 `{bootmgr}` 与 `{default}` 的 `testsigning=Yes` / `nointegritychecks=Yes`，并写 `testmode.on` 标记；首次开机 `setup-drivers.ps1` 也会再次确认开启。需要关闭时取消勾选或加 `--no-test-mode`，会写 `testmode.off` 并把两项设为 No。
+
 命令行（测试/自动化）：
 
 ```
 SwitchWOAFlasher.exe --cli --disk 2 --win-gb 96 --allow-fixed --yes
 SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --allow-fixed --yes --skip-windows
 SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.wim --image-index 1
+SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --allow-fixed --yes --no-test-mode
 ```
 
 - `--skip-windows` 仅测试分区/引导/驱动脚本，不应用 WIM。
 - `--existing --boot-letter W --win-letter X`：使用现有分区（不重新分区）。
 - `--image <wim/esd> --image-index N`：指定镜像和版本；默认 `payload/windows/install.wim` index 2。
 - `--allow-fixed`：允许非内存卡（仅 VHD/测试用；GUI 不会显示）。
+- `--no-test-mode`：关闭 testsigning/nointegritychecks（默认开启；`--test-mode` 可显式开启）。
 - 日志：`F:\switch-woa\build\flasher\flasher.log` 或 `flasher-cli.log`。
 
 ## 流程
@@ -55,6 +59,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --allow-fixed --yes --image F:\path\install.
 - `--skip-windows` 快速测试：clean bl33 正确写入 FAT32（SHA256 `6E8E1BD80891F08EAD05D20444F9B050290C92D5CDD96F98C82B03EC1F9301F3`），BCD 指向 W:/X:，testsigning/nointegritychecks 保持开启。
 - **现有分区模式**（手动建 20 GB FAT32 + 40 GB NTFS）：不重新分区、不格式化启动分区，只格式化 Windows 分区；启动文件/BCD/clean bl33/setup 全部到位，分区大小与盘符保持不变。
 - **镜像选择**：`--image` 指定自带 WIM、`--image-index 1`（Enterprise）可正常 apply；GUI 通过 `wimlib info` 列出所有版本供选择。
+- **测试模式**：VHD 实测默认部署后 BCD `testsigning=Yes`、`nointegritychecks=Yes`；`--no-test-mode` 后两项为 `No`，`testmode.on/off` 标记与首次开机脚本逻辑一致。
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。

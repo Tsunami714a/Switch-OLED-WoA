@@ -74,9 +74,16 @@ if (Test-Path $svc) {
 New-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force -ErrorAction SilentlyContinue | Out-Null
 Set-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name "$sm\libvulkan_nouveau.dll" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
 
-# 8) Ensure test signing is on for the next boot (BCD current).
-& bcdedit.exe /set testsigning on 2>&1 | Out-Null
-& bcdedit.exe /set nointegritychecks on 2>&1 | Out-Null
+# 8) Test signing for the next boot; honor the flasher test-mode option (default on).
+if (Test-Path (Join-Path $here 'testmode.off')) {
+    & bcdedit.exe /set testsigning off 2>&1 | Out-Null
+    & bcdedit.exe /set nointegritychecks off 2>&1 | Out-Null
+    Log 'test signing disabled (testmode.off)'
+} else {
+    & bcdedit.exe /set testsigning on 2>&1 | Out-Null
+    & bcdedit.exe /set nointegritychecks on 2>&1 | Out-Null
+    Log 'test signing enabled (default)'
+}
 
 # 9) Dock hotplug watcher (realtime external display auto-switch).
 $osenumSrc = Join-Path $here 'osenum'
