@@ -398,7 +398,9 @@ namespace SwitchWOA
                 {
                     Directory.CreateDirectory(wl + ":\\Windows\\Panther");
                     File.Copy(unattendPath, wl + ":\\Windows\\Panther\\unattend.xml", true);
-                    Log("autounattend.xml copied to Windows\\Panther");
+                    Directory.CreateDirectory(wl + ":\\Windows\\System32\\Sysprep");
+                    File.Copy(unattendPath, wl + ":\\Windows\\System32\\Sysprep\\unattend.xml", true);
+                    Log("autounattend.xml copied to Windows\\Panther and Sysprep (skip OOBE / auto-logon)");
                 }
             }
             else Log("SKIP Windows image apply (test mode)");
@@ -437,8 +439,12 @@ namespace SwitchWOA
                     {
                         string cmd = "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Windows\\Setup\\Scripts\\setup-drivers.ps1";
                         RunExe("reg.exe", "add HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v SwitchWOADrivers /t REG_SZ /d \"" + cmd + "\" /f", null);
+                        string appxCmd = "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File C:\\Windows\\Setup\\Scripts\\register-appx.ps1";
+                        RunExe("reg.exe", "add HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows\\CurrentVersion\\RunOnce /v SwitchWOAAppx /t REG_SZ /d \"" + appxCmd + "\" /f", null);
+                        RunExe("reg.exe", "add \"HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v AutoAdminLogon /t REG_SZ /d 1 /f", null);
+                        RunExe("reg.exe", "add \"HKLM\\SWOA_FLASH_SW\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v DefaultUserName /t REG_SZ /d Administrator /f", null);
                         RunExe("reg.exe", "unload HKLM\\SWOA_FLASH_SW", null);
-                        Log("RunOnce driver setup registered");
+                        Log("RunOnce driver setup + Appx registration registered; AutoAdminLogon set");
                     }
                     else Log("WARN: could not load offline SOFTWARE hive; relying on SetupComplete.cmd");
                 }

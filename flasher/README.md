@@ -26,6 +26,8 @@ test-logs/                    # VHD 测试日志
 
 > **测试模式（默认开启）**：界面“部署完成后开启测试模式（testsigning + nointegritychecks，默认开启）”默认勾选；部署完镜像后后端会显式写 BCD 的 `{bootmgr}` 与 `{default}` 的 `testsigning=Yes` / `nointegritychecks=Yes`，并写 `testmode.on` 标记；首次开机 `setup-drivers.ps1` 也会再次确认开启。需要关闭时取消勾选或加 `--no-test-mode`，会写 `testmode.off` 并把两项设为 No。
 
+> **跳过 OOBE / 自动注册 APPX（默认）**：ISO 的 `autounattend.xml` 会同时复制到 `Windows\Panther\unattend.xml` 和 `Windows\System32\Sysprep\unattend.xml`（跳过 OOBE、自动登录 Administrator、关闭 UAC）；离线写 `AutoAdminLogon=1` / `DefaultUserName=Administrator` 兜底；并在首次登录 `RunOnce` 注册 `register-appx.ps1`，对 `Get-AppxPackage -AllUsers` 的全部内置包逐个 `Add-AppxPackage -Register`，日志 `C:\Windows\Setup\Scripts\appx.log`，完成标记 `appx.done`。
+
 命令行（测试/自动化）：
 
 ```
@@ -60,6 +62,7 @@ SwitchWOAFlasher.exe --cli --disk 2 --existing --boot-letter W --win-letter X --
 - **现有分区模式**（手动建 20 GB FAT32 + 40 GB NTFS）：不重新分区、不格式化启动分区，只格式化 Windows 分区；启动文件/BCD/clean bl33/setup 全部到位，分区大小与盘符保持不变。
 - **镜像选择**：`--image` 指定自带 WIM、`--image-index 1`（Enterprise）可正常 apply；GUI 通过 `wimlib info` 列出所有版本供选择。
 - **测试模式**：VHD 实测默认部署后 BCD `testsigning=Yes`、`nointegritychecks=Yes`；`--no-test-mode` 后两项为 `No`，`testmode.on/off` 标记与首次开机脚本逻辑一致。
+- **跳过 OOBE / APPX**：`autounattend.xml`（Panther + Sysprep）、`AutoAdminLogon`、`RunOnce SwitchWOAAppx` → `register-appx.ps1` 已实现；脚本通过 PowerShell 语法检查，未实机验证首次登录注册结果。
 - **ISO 支持**：`--image <iso>` 自动挂载 ISO，读取 `sources\install.wim`/`install.esd` 并用 `wimlib info` 列版本；若 ISO 根目录有 `autounattend.xml`，会复制到 Windows\Panther\unattend.xml。
 - **首次开机驱动/脚本自动安装**：`SetupComplete.cmd` + `setup-drivers.ps1`（含 `install.done` 幂等标记）；另在离线 SOFTWARE hive 注册首次登录 `RunOnce` 兜底，确保 unattend 跳过 OOBE 时仍会执行驱动脚本。
 - **底座脚本内置**：`osenum` 全部 13 个文件已进 `payload/setup/osenum/`；`setup-drivers.ps1` 会复制到 `C:\Users\Public\osenum`、注册并启动 `OsEnumAutoDock`。脚本已通过 PowerShell 语法解析检查，未实机验证首次登录自动注册/拉起。

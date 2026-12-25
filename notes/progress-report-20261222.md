@@ -147,6 +147,7 @@
 - 2026-12-26 追加：镜像支持 **ISO**（自动挂载、读取 sources\install.wim/esd、复制 autounattend.xml）；默认镜像改用用户提供的 `Windows11-arm64.iso`；映射 `autounattend.xml` 到 Windows\Panther；增加首次登录 `RunOnce` 兜底 + `install.done` 幂等；**内置全部 osenum 底座脚本**（13 文件）到 `payload/setup/osenum/`，首次开机复制到 `C:\Users\Public\osenum` 并注册/启动 `OsEnumAutoDock`。
 - 2026-12-26 追加：**内置 SwitchCenter 控制面板**（已替换为卡上最新工作版 `AAFAD6F4…`，含中文/swrail/风扇设备修复；222.7 MB）到 `payload/setup/SwitchCenter/`；首次开机复制到 `C:\SwitchWOA\SwitchCenter`、HKLM Run 登录自启、公共桌面快捷方式、默认用户 Language=zh。
 - 2026-12-26 追加：刷机工具新增**默认开启测试模式**选项（GUI 复选框默认勾选；后端部署完镜像后显式写 BCD `testsigning`/`nointegritychecks`；`testmode.on/off` 标记；`--no-test-mode` 可关闭）；VHD 实测默认 `Yes/Yes`、关闭后 `No/No`。
+- 2026-12-26 追加：**跳过 OOBE + 自动注册全部 APPX**：`autounattend.xml` 同时放 `Windows\Panther` 与 `Windows\System32\Sysprep`；离线写 `AutoAdminLogon`/`DefaultUserName=Administrator` 兜底；首次登录 `RunOnce` 执行 `register-appx.ps1`（`Get-AppxPackage -AllUsers` 逐个 Register，日志 `appx.log`、标记 `appx.done`）。
 - VHD 验证：140 GB/80 GB VHD 上分区/格式化/BCD/WIM apply 全部成功；现有分区模式（20 GB FAT32 + 40 GB NTFS）不重新分区、仅格式化 Windows 分区并成功 apply Enterprise 镜像（`--image-index 1`）；`--skip-windows` 校验 clean bl33、BCD、setup payload；测试 VHD 已清理。
 - 未验证/限制：未在真实 Switch 整卡启动；首次开机 OOBE 与驱动安装脚本、clean UEFI 需实机验收；当前为全新刷写（会清空 emummc/Switch 数据），不含 Atmosphere/emuMMC。详见 `build/flasher/README.md`。
 
