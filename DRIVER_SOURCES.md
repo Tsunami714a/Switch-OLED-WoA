@@ -14,6 +14,7 @@
 | **switchbattery**（电池/BM92T/BQ24193/DP 回调） | `src/switchbattery/` | `ruje0504-2/winx` `WindowsDrivers/t214/Hoag/drivers/SwitchBattery/src/`（commit `11f0045` / `c029710`）；`bm92_dock.h` 源自 CTCaer `bm92txx.c` / Switchroot | 1.0.0.18 → 1.0.0.25：BM92T/BQ、DP Alt 回调、HubOn 重发、`SwBatUsbPortInit`、`DbgStage` 等 | GPL-2.0（WinX）；`bm92_dock.h` GPL-2.0-or-later |
 | **swbatt**（电池/风扇/DP rail 供电桥） | `src/swbatt/swbatt.c` | `DanilKhmyrov/windows-switch` `drivers/swbatt/swbatt.c` | 本地 I2C1-off 变体（DP/PD 交给 switchbattery）、DP rail supply 预置、GPU PMIC bridge 等 | GPL-2.0（`windows-switch`） |
 | **swhid**（HID/输入） | `src/windows-switch/drivers/swhid/` | `DanilKhmyrov/windows-switch` `drivers/swhid/swhid.c` | I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（swbatt/swhid 共享） | GPL-2.0（`windows-switch`） |
+| **swrail**（OLED Joy-Con 滑轨） | `src/swrail/` | 早期版本为本项目自研（参考 L4T/`switchsio`）；0.7.0 合并 `hayato41200/Windows-for-Switch-Drivers` 的 **SwitchJOY 0.6.0** 完整底座 | 保留 `swrail`/`swrailsvc` 身份、版本 0.7.0、参数读取 ABI 与本地构建；早期鼠标版留在 `pre-merge-20261222/` | GPL-2.0（上游 SwitchJOY）；历史自研部分见源文件头 |
 | **windows-switch 基础版 swbatt/swhid** | `src/windows-switch/drivers/` | `DanilKhmyrov/windows-switch` | 作为上面两个驱动的对照/基础保留 | GPL-2.0 |
 
 > **GPU 驱动（重点，开发基线）**：12/19 的开发机运行过 `tegragpurender` 39.30/v232 trace（`AA6ABA7D…`，`0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ ARM64 UMD `56143129…`，桌面 60 FPS，不是 Microsoft Basic Display。最终一键刷机改用 pretrace `13EDD4DC…`（INF `0.1.0.227`），并由 `AllowNativeBoot` 放行 native start gate；见 `reports/gpu-driver-60fps-20261218.md`、`notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64ec-20261226.md` 与 `STATUS.md`。NVK 未安装。
@@ -65,10 +66,11 @@
 - 端口供电/BM92T/BQ 逻辑参考了 `swbatt`（`src/swbatt/swbatt.c`）和 `drv-up1205`（HDH-001 `TegraXusb`/`switchbattery` port power 参考，`Windows-for-Switch-Drivers`）。
 - 许可证：WinX 仓库为 **GPL-2.0**（`LICENSES/winx-GPL-2.0.txt`）；`bm92_dock.h` 为 **GPL-2.0-or-later**（`LICENSES/GPL-2.0-or-later.txt`）；`switchbattery.c` 作为 WinX 衍生文件按 GPL-2.0 分发（如上游另有声明，以 `winx` 为准）。
 
-## 4. swbatt / swhid 出处
+## 4. swbatt / swhid / swrail 出处
 
 - `swbatt`：基础为 `DanilKhmyrov/windows-switch` 的 `drivers/swbatt/swbatt.c`（GPL-2.0）；本地变体位于 `src/swbatt/swbatt.c`（当前 **v6**，`build/swbatt-v6/swbatt.c`，`F09CC217…`），主要改动：I2C1-off（`Transfer`/`PdRead`/`PdReadBytes` 全部不触碰 I2C1 控制器）、DP rail supply 预置、GPU PMIC bridge 适配、与 switchbattery 分工。v6 的已知取舍：gauge/TMP451/ALC5639 失效、风扇恒 100%、软件过温关机与耳机切换失效；v7（经 SB IOCTL/SPB 恢复温度/风扇/过温）评估为**暂不建议改**（v4 DSDT 基线下无 TMP451 SPB 连接），见 `notes/fix-switchbattery.md` §8.5。
 - `swhid`：基础为 `windows-switch` 的 `drivers/swhid/swhid.c`；本地改动为 I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（`patches/windows-switch-swbatt-swhid.patch`）。
+- `swrail`：早期 v0.6 风格 OLED UART/VHF 滑轨驱动为本项目自研，参考 L4T `joycon-serdev` 和 `switchsio` 辅助代码；最终 0.7.0 以上游 SwitchJOY 0.6.0 完整实现为底座，仅保留本地服务身份、ABI 与构建。详见 `notes/swrail-merge-20261222.md`，不能把最终版说成纯自研或纯上游原样。
 - 许可证：`windows-switch` 为 **GPL-2.0**（`LICENSES/windows-switch-GPL-2.0.txt`）。
 
 ## 5. 未包含的组件（仍属项目，但不在此源码快照）
@@ -78,7 +80,7 @@
 | `tgd3d` D3D UMD、NVK Vulkan | `ruje0504-2/mesa-switch-woa`（本仓库只含 KMD `tegra-x1-wddm`） |
 | `SwitchFan`、`SwitchCpuClock`、`switchaudio` | WinX / hayato / `Windows-for-Switch-Drivers` 平台驱动；本仓库未展开 |
 | `tegraxusb`（XUSB Falcon mailbox，`XFW0`） | WinX / `drv-up1205`；本机未安装（`XFW0` Problem 28 为已知正常项） |
-| UEFI / `usb-win11only.patch` / DSDT | 当前 pathmatch U14 DEBUG（bl33 `D7BF6FF9…`）；基础为 `DanilKhmyrov/windows-switch`；不在此源码目录 |
+| UEFI / `usb-win11only.patch` / DSDT | 基础为 `DanilKhmyrov/windows-switch`/`imbushuo/NintendoSwitchPkg`，含本项目大量板级改造；最终实机为 clean + SD3 修复，bl33 `36851290…` / FD `B61556B1…`；源码不在此目录，见 `notes/uefi-sd3-rail-20261226.md` |
 | `switchbattery` 早期 hayato 版（旧回调） | 历史构建在 `F:\switch-woa\build\hayato-drivers\`，未纳入本仓库 |
 
 ## 6. 相关补丁与报告

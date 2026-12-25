@@ -27,6 +27,39 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 - 亮度物理调光、I2C5、电源键、RTC、传感器：暂缓。
 - Extend 双屏：单 source，不支持。
 
+## 驱动归属：自研、深度改造与上游沿用
+
+> 不是所有驱动都由本项目从零编写。下面的“自研”只指本项目实际写下的代码；“从上游拿到后大幅改造”单列为深度改造，不把社区驱动的功劳写成本项目原创。详细出处、许可证和逐版本改动见 [`DRIVER_SOURCES.md`](DRIVER_SOURCES.md) 与 [`NOTICE.md`](NOTICE.md)。
+
+### 本项目主导编写 / 自有驱动
+
+| 组件 | 归属与现状 |
+|---|---|
+| `swrail`（早期 OLED Joy-Con 滑轨驱动） | **本项目自研**：早期的 OLED 左右滑轨 UART/VHF 驱动由本项目编写，参考 L4T `joycon-serdev` 与已有 `switchsio` 的 SIO/CRC/VHF 辅助代码。0.7.0 为接入成熟上游实现，合并了 `hayato41200/Windows-for-Switch-Drivers` 的 **SwitchJOY 0.6.0 完整底座**，保留本地 `swrail`/`swrailsvc` 身份、参数 ABI 与构建。因此最终版是“**自研起点 + 上游完整底座合流**”，不是纯原创，也不是单纯上游现成版本。 |
+| `TegraGpuD3DVk.dll` ARM64X 转发器 | **本项目编写**的薄转发层，把 DWM/x64 调用分别转发到 ARM64/ARM64EC UMD payload；实际 3D 后端仍基于上游 `tgd3d`/Mesa NVK。 |
+
+驱动之外的配套软件（`SwitchWOAFlasher`、`SwitchWOAFirstBoot`、`osenum` 自动切屏脚本、SwitchCenter 中文化/适配）也是项目工作，但不计入内核驱动归属。
+
+### 基于上游源码深度重构 / 大规模本地扩展
+
+| 组件 | 上游基础 | 本项目做了什么 |
+|---|---|---|
+| **`tegragpurender` KMD**（WDDM 显示/渲染 miniport） | `ruje0504-2/mesa-switch-woa` 的 GM20B WDDM 基础 | **本项目最核心的深度改造**：OLED ACPI/资源与供电/时钟/PMIC 桥接、WDDM 合规与 TDR、ISR/MPO/Present、60 FPS 桌面、底座 DP/HDMI/热插拔。39.30 的本地 patch 覆盖 13 个文件、约 +2,894/-357 行；最终 pretrace 版本仍在 `AllowNativeBoot` 闸门下运行。**不是从零原创，也不是上游现成可用版本。** |
+| **`TegraGpuD3DVk_arm64.dll` / `_arm64ec.dll` UMD** | `ruje0504-2/mesa-switch-woa` 的 `tgd3d`/Mesa NVK 基础 | 由本项目在 Windows ARM64 重新构建并做兼容修复（本地补丁约 3 个文件、+16/-7 行），后续完成 ARM64EC UMD、独立 `libvulkan_nouveau_ec.dll`、ARM64X 分发与 x64 D3D11 验证。GPU/NVK 主体沿用上游，不能称为整套自研 UMD。 |
+| **`switchbattery`** | `ruje0504-2/winx`/hayato 的 SwitchBattery 基础，`bm92_dock.h` 源自 L4T/CTCaer | 本项目做了大量本地扩展：1.0.0.18 → 1.0.0.31，包含 dock/DP Alt 状态机、OTG port power、HubOn 重发与门控、PD 退避/恢复、I2C1 角色交接及与 `swbatt` 的分工。**深度定制的本地分支，不是原创电池驱动。** |
+| **`swbatt`** | `DanilKhmyrov/windows-switch` 的 `drivers/swbatt` | 本项目本地变体到 v6：I2C1-off 所有权划分、DP rail supply 预置、GPU PMIC bridge、与 `switchbattery` 的电源/PD 分工及大量调试恢复。**深度改造，基础来自上游 GPL 驱动。** |
+| **UEFI / DSDT 平台代码**（不是 Windows 驱动） | `DanilKhmyrov/windows-switch`、`imbushuo/NintendoSwitchPkg` 等上游 | 本项目做了大量 OLED/本地板级修改：WDDM 资源/时钟、背光 PWM0、dock/DP HPD、WiFi LDO1/UPHY、最终 clean UEFI 与 **SD3 共享 1.8 V 轨修复**、`AllowNativeBoot` 排查等。属于**基于上游固件的深度修改**，不称从零原创。 |
+
+### 基于上游的本地改版（不属于深度重构或自研）
+
+- **`tegra210i2c`**：从 NS 社区源码 `1.0.0.12` 构建本项目 `1.0.0.14`，改 I2C5 跨驱动 gate 名称并保留旧 gate 回退；基础与 I2C 串行化来自上游。
+- **`switchfan`**：上游 `1.0.0.5` 的二进制设备名由 `SwitchBacklight` 改为 `SwitchFanDriver` 以避开 `swbatt` 冲突，重签并提升为本地 `1.0.0.35`；温控算法不是本项目原创。
+- **`swhid`**：基于 `DanilKhmyrov/windows-switch`，仅本地加入与 `swbatt` 共享的 I2C5 内核对象锁等少量修改；触控 HID 本体是上游代码。
+
+### 上游 / 社区驱动，本项目主要是使用、适配和验证
+
+以下驱动**不是本项目从零编写**：`switchwifi`（驱动本体来自社区；本项目的贡献是 UEFI 的 SD3/LDO1/PCIe 前置供电修复、WiFi 固件部署、驱动部署与实机验证）、`switchaudio`、`switchbt`、`switchtouch`、`tegra210gpio`、`switchcpu`、`switchpwrbtn`、`switchrtc`、`switchsensor`。其中部分本地版本号高于某一上游快照，只表示打包/版本领先或本地调通，不等于原创；`switchtouch` 最终也不是 OLED 触控主路径（走 `swhid`）。完整的最终版本与状态见 [`STATUS.md`](STATUS.md)。
+
 ## 仓库导航
 
 | 路径 | 内容 | 口径 |
