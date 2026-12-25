@@ -25,9 +25,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 ### 已知限制与暂缓
 
 - 亮度物理调光、I2C5、电源键、RTC、传感器：暂缓。
-- Extend 双屏：单 source，不支持；新 HDMI 显示器整屏蓝为独立遗留。
-- 原版经典 NVIDIA Control Panel（391.35）完整功能不可行：依赖真实 NVIDIA 显示驱动、私有 COM/NVAPI；有限用户态兼容桥仅是未实现的研究方向，见 [`notes/nvcp-20261226.md`](notes/nvcp-20261226.md)。
-- 仓库不携带密钥、证书、固件或驱动二进制；一键刷机 `F:\switch-woa\build\flasher\` 是本地完整构建产物。脱敏说明见 [`REDACTION.md`](REDACTION.md)。
+- Extend 双屏：单 source，不支持。
 
 ## 仓库导航
 
