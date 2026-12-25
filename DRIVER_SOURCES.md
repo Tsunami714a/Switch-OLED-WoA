@@ -4,6 +4,8 @@
 
 > 说明：`tegra-x1-wddm/docs`（32 MB 证据/文档）、`tests`、`tools` 未纳入本仓库；完整上游树见各自 GitHub 仓库。`tgd3d`/NVK、`SwitchFan`/`SwitchCpuClock`/`switchaudio`、`tegraxusb` 等组件未在本仓库展开，见文末“未包含的组件”。
 
+> **版本口径（2026-12-26 最终实机）**：`src/` 是驱动源码/补丁集，不等同于每个最终二进制。**最终一键刷机 payload 与实机验收**使用 `tegragpurender` `0.1.0.227`（39.30 pretrace，`13EDD4DC…`，467,360 B）、ARM64X 转发器 `C28D14FA…`、ARM64 UMD `56143129…`、ARM64EC UMD `2455B002…`、`libvulkan_nouveau` 及 `_ec` ICD、`switchbattery 1.0.0.31`、`swbatt v6`。下方及各历史 note 中的 `AA6ABA7D… / 0.1.0.213`、早期 UMD/驱动数字是 12/19 前后的开发快照；当前状态只以 [`STATUS.md`](STATUS.md) 和 [`flasher/README.md`](flasher/README.md) 为准。
+
 ## 1. 一览
 
 | 驱动/模块 | 本仓库路径 | 上游/基础 | 我们做的修改 | 许可证 |
@@ -14,7 +16,7 @@
 | **swhid**（HID/输入） | `src/windows-switch/drivers/swhid/` | `DanilKhmyrov/windows-switch` `drivers/swhid/swhid.c` | I2C5 内核对象锁 `\KernelObjects\SwitchWoaI2c5`（swbatt/swhid 共享） | GPL-2.0（`windows-switch`） |
 | **windows-switch 基础版 swbatt/swhid** | `src/windows-switch/drivers/` | `DanilKhmyrov/windows-switch` | 作为上面两个驱动的对照/基础保留 | GPL-2.0 |
 
-> **GPU 驱动（重点）**：`tegragpurender` KMD（当前 39.30/v232，`AA6ABA7D…`，驱动版本 `0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ 配套 UMD `TegraGpuD3DVk.dll`（当前 ARM64 `56143129…`）；**桌面 60 FPS（60 Hz VSync）**，不是 Microsoft Basic Display。详见 `reports/gpu-driver-60fps-20261218.md`、`notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64-20261219.md`。NVK 未安装。
+> **GPU 驱动（重点，开发基线）**：12/19 的开发机运行过 `tegragpurender` 39.30/v232 trace（`AA6ABA7D…`，`0.1.0.213`，`oem26.inf`，`Tegra X1 (GM20B)`）+ ARM64 UMD `56143129…`，桌面 60 FPS，不是 Microsoft Basic Display。最终一键刷机改用 pretrace `13EDD4DC…`（INF `0.1.0.227`），并由 `AllowNativeBoot` 放行 native start gate；见 `reports/gpu-driver-60fps-20261218.md`、`notes/os-display-39.30-20261219.md`、`notes/tgd3d-arm64ec-20261226.md` 与 `STATUS.md`。NVK 未安装。
 
 > **出处说明**：本项目不是从零原创 GPU 驱动。WDDM KMD 与 `tgd3d`/NVK 的基础源码均来自 `ruje0504-2/mesa-switch-woa`；但当时拿到的只是有基础但远不完善的雏形（WDDM 不完整、TDR 未修、底座显示未打通）。整套 GPU 驱动栈的 OLED bring-up（GPU 的 ACPI/资源、供电/时钟/PMIC 桥接、WDDM 合规、TDR、60 FPS 桌面等）由本项目完成；当前 KMD 39.30 经过本项目高度重构（本地 39.30 patch 统计：13 个文件，+2,894/-357 行）；UMD 为 ARM64 重新构建并做关键兼容修复（ARM64/EC 补丁 3 个文件，+16/-7 行）；GPU/NVK 主体仍沿用上游起点。另外包含 OLED 适配、四类 WDDM 查询问题反馈、dock/DP/MPO 集成和底座显示等本地工作。
 
@@ -34,7 +36,7 @@
   - 本地/后续提交：`78fb416592f`、`9e7607aa322`、`974132f2a25`、`8b0762877dd`、`518b2dfb94a` 等（dock provider/panel/HPD 修复）。
 - 本仓库 `src/mesa-switch-woa/tegra-x1-wddm/` 包含 `core/`、`platform/`、`windows/`、`integration/` 以及 `LICENSE.md`、`NOTICE`、`UPSTREAM.md`、`README.md`、`LICENSES/`。
 - 39.30 本地改动涉及：`tegra-x1-wddm/platform/t210_dp_link.c`、`t210_dp_video.c` 与 `windows/{adapter,allocation,dock,dock.h,panel,panel_scanout,panel_vidpn,platform_adapter,present,render_miniport,trace_compat}.c`；对应 diff 见 `patches/dock-kmd-build39.30.patch`（含只读像素/寄存器诊断 trace）。
-- 构建产物（不随仓库分发）：KMD 39.30 `AA6ABA7D...`（468,384 B，当前运行，外屏工作）；pre-trace `13EDD4DC...`（467,360 B）；39.29 `CC1D55FF...`（464,288 B，备份）。
+- 构建产物（不随仓库分发）：39.30 trace `AA6ABA7D...`（468,384 B，12/19 开发机运行版本）；pre-trace `13EDD4DC...`（467,360 B，**最终一键刷机实机基线**，INF 版本 `0.1.0.227`，仍需 `AllowNativeBoot`）；39.29 `CC1D55FF...`（464,288 B，备份）。
 - 许可证：`tegra-x1-wddm/LICENSE.md` 说明 NVK transport/build 改动沿用 Mesa MIT；驱动 core/WDDM 按每文件 SPDX；T214 power 与 KMDF probe 为 GPL-2.0-only；KMDF shim + SwitchFan 板级集成为 GPL-2.0。原始文本在 `LICENSES/` 与 `src/mesa-switch-woa/tegra-x1-wddm/LICENSES/`。
 
 ### 2.1 tgd3d UMD（`TegraGpuD3DVk.dll`）
@@ -42,7 +44,7 @@
 - 源码：`ruje0504-2/mesa-switch-woa` 的 `src/nouveau/tgd3d`（本仓库只放兼容修复补丁，不展开完整 Mesa 树）。
 - 修复：`patch` 见 `patches/tgd3d-arm64ec-build25-fix-20261219.patch`（ARM64EC 构建兼容）与 `patches/tgd3d-arm64-build25-20261219.patch`（同一组 tgd3d 源码修复，用于 ARM64 构建）。
 - 构建：`scripts/build-tgd3d-arm64.ps1` + `scripts/arm64-windows-f.txt`（ARM64）；`mesa-build/build-tgd3d-arm64ec.ps1` + `arm64ec-windows-f.txt`（EC，历史）。
-- 产物：ARM64 `56143129...`（2,245,024 B，DWM/外屏当前使用）；旧 ARM64 `40F9AFDA...`（1,782,688 B）；ARM64EC `176E06F2...`（2,364,320 B，不能作为 DWM UMD）。
+- 产物：ARM64 `56143129...`（2,245,024 B，DWM/外屏使用）；旧 ARM64 `40F9AFDA...`（1,782,688 B）；早期 ARM64EC `176E06F2...`（2,364,320 B，仅历史构建）；最终 payload 的 ARM64EC 为 `2455B002...`（2,118,560 B），配合 ARM64X 转发器 `C28D14FA...` 与 `libvulkan_nouveau_ec.dll`。这些 UMD 二进制不随仓库分发。
 - 详见 `notes/tgd3d-arm64-20261219.md` 与 `notes/tgd3d-arm64ec-20261219.md`（含更正）。
 
 ## 3. switchbattery 出处
@@ -51,7 +53,7 @@
 - `bm92_dock.h` 文件头声明：
   - `SPDX-License-Identifier: GPL-2.0-or-later`
   - 改编自 CTCaer 的 `bm92txx.c`（Copyright 2020-2023 CTCaer），Switchroot kernel `2d0059fd3167a8df756de2aa0489d4aa70a9fc15`；板级 lane 数来自 DTS `cf785c4c176499b301170d79fe57b77f365b73cd`。
-- 仓库 `src/switchbattery/switchbattery.c` 为 **1.0.0.30** 源码（`F:\switch-woa\build\switchbatt-30-pkg\switchbattery.c`）；设备当前运行 **1.0.0.31 测试版**（`0543E05B…`，63,904 B），31 仅作为测试版二进制/记录，仓库未含 31 源码。相对 WinX 基础版本的本地演进包括（按版本）：
+- 仓库 `src/switchbattery/switchbattery.c` 为 **1.0.0.30** 源码（`F:\switch-woa\build\switchbatt-30-pkg\switchbattery.c`）；最终一键刷机 payload 与 12/26 实机使用 **1.0.0.31 测试版**（`0543E05B…`，63,904 B），31 仅作为二进制/记录，仓库未含 31 源码。相对 WinX 基础版本的本地演进包括（按版本）：
   - 1.0.0.18 → 1.0.0.20：SwitchBattery 合并 WinX `bm92_dock`、DP Alt 回调、电池/充电逻辑；
   - 1.0.0.21–1.0.0.24：OTG port power（`SwBatUsbPortInit`、PX3/PK5、BQ OTG）、host 判定放宽、`DbgStage`；
   - 1.0.0.25：`SwBatDockPoll` Ready 后周期重入 `SwDockHubDelay` 重发 HubOn、`DockOldHub`/`DockHubResend` trace、Sink 先调 `SwBatConfigureSink`；

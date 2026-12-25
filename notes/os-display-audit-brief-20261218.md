@@ -89,7 +89,7 @@ DockSetTargetExternal=0; DockSelected=0; LinkTrained=0
 | 采样 | `notes\bat-39.9-20261218.txt`、`notes\bat-current-2125.txt`、`notes\check3910` 输出等 |
 
 ### 3.2 运行中的机器（如需现场只读采集；不要改）
-- Switch：SSH `Tsunami714@192.168.137.123`（PC 热点 `192.168.137.1`）；**凭据不写入本文件**，由用户/操作者提供。
+- Switch：SSH `<switch-user>@<switch-ip>`（PC 热点网关 `<host-gateway>`）；**凭据不写入本文件**，由用户/操作者提供。
 - 注册表键：
   - KMD：`HKLM\SYSTEM\CurrentControlSet\Services\tegragpurender\Parameters`
   - SB：`HKLM\SYSTEM\CurrentControlSet\Services\switchbattery\Parameters`

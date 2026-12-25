@@ -6,10 +6,10 @@ param([string]$BuildDir = 'F:\switch-woa\build\tgd3d-arm64-3930')
 $ErrorActionPreference = 'Stop'
 $src = 'F:\switch-woa\repos\mesa-switch-woa'
 $cross = 'F:\switch-woa\mesa-build\arm64-windows-f.txt'
-$py = 'C:\Users\fushe\AppData\Local\Programs\Python\Python312\python.exe'
+$py = if ($env:SWITCHWOA_PYTHON) { $env:SWITCHWOA_PYTHON } else { 'python.exe' }
 $mingw = 'F:\switch-woa\tools\llvm-mingw-20261117-ucrt-x86_64\bin'
 $llvm = 'F:\switch-woa\tools\llvm-full\LLVM\bin'
-$pys = 'C:\Users\fushe\AppData\Roaming\Python\Python312\Scripts'
+$pys = if ($env:SWITCHWOA_PYTHON_SCRIPTS) { $env:SWITCHWOA_PYTHON_SCRIPTS } else { Join-Path $env:APPDATA 'Python\Python312\Scripts' }
 $ninja = "$pys\ninja.exe"
 $sdktools = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64'
 

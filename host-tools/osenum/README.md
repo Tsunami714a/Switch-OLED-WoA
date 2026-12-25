@@ -16,7 +16,7 @@
 ## 部署到 Switch
 ```powershell
 # PC 上（key 路径按实际）
-scp osenum.ps1 launch1.ps1 run_apply3.ps1 run_ui.ps1 ... Tsunami714@192.168.137.123:C:/Users/Public/osenum/
+scp osenum.ps1 launch1.ps1 run_apply3.ps1 run_ui.ps1 ... <switch-user>@<switch-ip>:C:/Users/Public/osenum/
 # Switch 上目录：C:\Users\Public\osenum\
 ```
 

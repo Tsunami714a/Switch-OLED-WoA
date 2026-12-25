@@ -1,5 +1,5 @@
-﻿$ErrorActionPreference='Continue'
-$py = 'C:\Users\fushe\AppData\Local\Programs\Python\Python312\python.exe'
+$ErrorActionPreference='Continue'
+$py = if ($env:SWITCHWOA_PYTHON) { $env:SWITCHWOA_PYTHON } else { 'python.exe' }
 $inc = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0'
 $llvm = 'F:\switch-woa\tools\llvm-full\LLVM\bin'
 $mingw = 'F:\switch-woa\tools\llvm-mingw-20261117-ucrt-x86_64\bin'
@@ -21,7 +21,6 @@ if (Test-Path $sys) {
   "signed=" + (Get-AuthenticodeSignature $sys).Status + " size=" + (Get-Item $sys).Length
   "sha256=" + (Get-FileHash $sys -Algorithm SHA256).Hash
 } else { 'BUILD FAILED: no sys' }
-
 
 
 
