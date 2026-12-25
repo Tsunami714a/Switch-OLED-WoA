@@ -35,6 +35,15 @@ foreach ($n in $copyNames) {
     if (Test-Path $src) { Copy-Item $src (Join-Path $sm $n) -Force; Log ('copied ' + $n) }
 }
 
+# 3b) Broadcom BCM4356A3 WiFi firmware (switchwifi.sys loads these from System32\drivers\SwitchWOA).
+$wifiFw = Join-Path $here 'wifi-fw'
+if (Test-Path $wifiFw) {
+    $wifiDst = Join-Path $sm 'drivers\SwitchWOA'
+    New-Item -ItemType Directory -Path $wifiDst -Force -ErrorAction SilentlyContinue | Out-Null
+    Copy-Item (Join-Path $wifiFw '*') $wifiDst -Force -ErrorAction SilentlyContinue
+    Log ('wifi firmware copied: ' + ((Get-ChildItem $wifiFw -File | ForEach-Object { $_.Name }) -join ', '))
+}
+
 # 4) Driver packages. I2C first so the dependent devices can bind.
 if (Test-Path (Join-Path $here 'drivers.offline')) {
     Log 'drivers pre-injected offline; skip pnputil'
@@ -78,6 +87,24 @@ foreach ($d in $dirs) {
 }
 }
 
+# 4b) swbatt bridge root device (ROOT\SWBATT). Its AddDevice creates \Device\SwitchBacklight,
+# which the KMD needs before it can start the GPU (otherwise Code 43).
+$swbattDir = Join-Path $here 'swbatt'
+$devcon = Join-Path $here 'tools\devcon.exe'
+if ((Test-Path (Join-Path $swbattDir 'swbatt_f.sys')) -and (Test-Path (Join-Path $swbattDir 'swbatt-fix.inf'))) {
+    Copy-Item (Join-Path $swbattDir 'swbatt_f.sys') (Join-Path $sm 'drivers\swbatt_f.sys') -Force
+    $svcExists = Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\swbatt'
+    if ($svcExists) {
+        Log 'swbatt service already exists; skip devcon install'
+    } elseif (Test-Path $devcon) {
+        $o = & $devcon install (Join-Path $swbattDir 'swbatt-fix.inf') 'ROOT\SWBATT' 2>&1 | Out-String
+        Log ('swbatt devcon exit=' + $LASTEXITCODE + ' :: ' + (($o -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 4 | ForEach-Object { $_.Trim() }) -join ' | ')
+        $o2 = & $devcon rescan 2>&1 | Out-String
+        Log ('swbatt rescan :: ' + (($o2 -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 2 | ForEach-Object { $_.Trim() }) -join ' | ')
+    } else { Log 'devcon missing; swbatt not installed' }
+    Log ('swbatt service present=' + (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\swbatt'))
+} else { Log 'swbatt payload missing' }
+
 # 5) Force UserModeDriverName to the System32 ARM64X forwarder (not the DriverStore stub).
 $cls = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
 if (Test-Path $cls) {
@@ -86,7 +113,9 @@ if (Test-Path $cls) {
     Log 'UserModeDriverName -> System32\TegraGpuD3DVk.dll'
 }
 
-# 6) GPU permanent boot allowance (same as the current working machine).
+# 6) GPU permanent boot allowance (same as the working machine and the original
+# repo flasher/setup script). The shipped KMD is still gated: without
+# AllowNativeBoot it returns STATUS_DEVICE_NOT_READY from StartDevice -> Code 43.
 $svc = 'HKLM:\SYSTEM\CurrentControlSet\Services\tegragpurender'
 if (Test-Path $svc) {
     New-Item -Path (Join-Path $svc 'AllowNativeBoot') -Force -ErrorAction SilentlyContinue | Out-Null

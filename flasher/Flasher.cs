@@ -333,6 +333,16 @@ namespace SwitchWOA
                 CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
         }
 
+        // Pick a safe default from the image metadata instead of hard-coding an index.
+        // Prefer Pro (but not Enterprise); otherwise use the first available edition.
+        public static int PickDefaultImageIndex(List<WimImage> images)
+        {
+            if (images == null || images.Count == 0) return 0;
+            int pick = images.FindIndex(delegate(WimImage im) { return im.Name.IndexOf("Pro", StringComparison.OrdinalIgnoreCase) >= 0 && im.Name.IndexOf("Enterprise", StringComparison.OrdinalIgnoreCase) < 0; });
+            if (pick < 0) pick = 0;
+            return images[pick].Index;
+        }
+
         public static string EnsureLetter(PartitionInfo part)
         {
             if (!string.IsNullOrEmpty(part.Letter)) return part.Letter;
@@ -711,15 +721,16 @@ namespace SwitchWOA
 
         public static int RunCli(string[] args, out int exitCode)
         {
-            int disk = -1, gb = 256, imgIndex = 2;
+            int disk = -1, gb = 256, imgIndex = 0;
             bool allowFixed = false, yes = false, skipWindows = false, existing = false, testMode = true, manualIso = true;
+            bool imageIndexSet = false;
             string image = null, bootLetter = null, winLetter = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--disk" && i + 1 < args.Length) disk = int.Parse(args[++i]);
                 else if (args[i] == "--win-gb" && i + 1 < args.Length) gb = int.Parse(args[++i]);
                 else if (args[i] == "--image" && i + 1 < args.Length) image = args[++i];
-                else if (args[i] == "--image-index" && i + 1 < args.Length) imgIndex = int.Parse(args[++i]);
+                else if (args[i] == "--image-index" && i + 1 < args.Length) { imgIndex = int.Parse(args[++i]); imageIndexSet = true; }
                 else if (args[i] == "--boot-letter" && i + 1 < args.Length) bootLetter = args[++i];
                 else if (args[i] == "--win-letter" && i + 1 < args.Length) winLetter = args[++i];
                 else if (args[i] == "--allow-fixed") allowFixed = true;
@@ -734,6 +745,22 @@ namespace SwitchWOA
             if (disk < 0) { exitCode = 2; return 0; }
             if (!yes) { exitCode = 2; return 0; }
             InitLog(Path.Combine(BaseDir, "flasher-cli.log"));
+            if (!skipWindows && !imageIndexSet)
+            {
+                // Do not assume index 2: the bundled single-edition ISO has only index 1.
+                // Probe the selected image and prefer its Pro (non-Enterprise) edition,
+                // matching what the GUI already does. Explicit --image-index still wins.
+                List<WimImage> images = ListWimImages(image);
+                if (images.Count == 0)
+                {
+                    Log("ERROR: could not read image editions; pass --image-index explicitly");
+                    exitCode = 2;
+                    return 0;
+                }
+                imgIndex = PickDefaultImageIndex(images);
+                WimImage selected = images.FirstOrDefault(delegate(WimImage im) { return im.Index == imgIndex; });
+                Log("Image index auto-detected: " + imgIndex + (selected != null ? " (" + selected.Name + ")" : ""));
+            }
             bool ok;
             if (existing)
             {

@@ -1,0 +1,44 @@
+--- a/NintendoSwitchPkg/Drivers/SdMmcDxe/SdMmc.c
++++ b/NintendoSwitchPkg/Drivers/SdMmcDxe/SdMmc.c
+@@ -793,23 +793,38 @@
+         WpWr(WP_GPIO, WP_GPIO_H_OE, WpRd(WP_GPIO, WP_GPIO_H_OE) & ~Pins);
+     }
+     (VOID) WpRd(WP_GPIO, WP_GPIO_H_CNF);
+ }
+ 
+-// LDO1 ("vdd-pex", PCIe/XUSB PLL rails) at 1.0 V as in tegra210b01-nx-pmic.dtsi; SD3 must already
+-// be the 1.8 V I/O rail and is never changed.
++// LDO1 ("vdd-pex", PCIe/XUSB PLL rails) at 1.0 V as in tegra210b01-nx-pmic.dtsi.
++// SD3 is the shared 1.8 V I/O rail. Hekate does not reliably program its voltage
++// before this probe: a failed boot read 0x28 (1.1 V) instead of 0x60 (1.8 V), and
++// swbatt only programs 0x60 later from Windows, making the next boot depend on
++// leftover PMIC state. Initialise SD3 here if needed, then verify by readback.
+ STATIC BOOLEAN
+ WpSupply(VOID)
+ {
+-    UINT8 Cfg, Cfg2, Fps, Sd3, Ame, Now;
++    UINT8 Cfg, Cfg2, Fps, Sd3, Sd3Cfg, Ame, Now;
+     UINTN Try;
+ 
+     if (!WpPmicRead(0x25, &Cfg) || !WpPmicRead(0x26, &Cfg2) || !WpPmicRead(0x47, &Fps) ||
+         !WpPmicRead(0x19, &Sd3) || !WpPmicRead(0x40, &Ame)) return FALSE;
+     WpLog(((UINT32) Sd3 << 24) | ((UINT32) Cfg << 16) | ((UINT32) Cfg2 << 8) | Fps);
+     WpLog(Ame);
++    // MAX77620 SD3: 0x60 = 1.8 V (600 mV + 96 * 12.5 mV); CFG[5:4] = 3 is normal mode.
++    if (!WpPmicRead(0x20, &Sd3Cfg)) return FALSE;
++    if (Sd3 != 0x60 || (Sd3Cfg & 0x30) != 0x30) {
++        WpLog(((UINT32) Sd3Cfg << 24) | ((UINT32) Sd3 << 16) | 0xD301U); // low tag D301 + CFG/SD3 before
++        if (!CpuRegWrite(WP_PMIC, 0x19, 0x60)) return FALSE;
++        if (!CpuRegWrite(WP_PMIC, 0x20, (UINT8) ((Sd3Cfg & ~0x30U) | 0x30U))) return FALSE;
++        RamUs(1000);
++        if (!WpPmicRead(0x19, &Sd3) || !WpPmicRead(0x20, &Sd3Cfg)) return FALSE;
++        WpLog(((UINT32) Sd3Cfg << 24) | ((UINT32) Sd3 << 16) | 0xD302U); // low tag D302 + CFG/SD3 readback
++        RamUs(1000);
++    }
+     if (Sd3 != 0x60) return FALSE;
++    if ((Sd3Cfg & 0x30) != 0x30) return FALSE;
+     if (Cfg2 & BIT3) {
+         // Already on: keep it only at 1.0-1.05 V.
+         if ((Cfg & 0x3F) < 8 || (Cfg & 0x3F) > 10) return FALSE;
+     } else {
+         if (!CpuRegWrite(WP_PMIC, 0x25, 0x08) ||

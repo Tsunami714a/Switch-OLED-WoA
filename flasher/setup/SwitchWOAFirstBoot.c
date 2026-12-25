@@ -1,4 +1,4 @@
-// One-shot first-boot service: runs as SYSTEM after SAM initializes, enables
+﻿// One-shot first-boot service: runs as SYSTEM after SAM initializes, enables
 // the built-in Administrator and configures auto-logon before Winlogon logs on.
 #include <windows.h>
 
@@ -38,7 +38,7 @@ static void WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
     ZeroMemory(&pi, sizeof(pi));
     wchar_t cmd[] = L"cmd.exe /c C:\\Windows\\Setup\\Scripts\\firstboot.cmd";
     if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 900000);
+        WaitForSingleObject(pi.hProcess, 1800000);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
@@ -56,3 +56,4 @@ int wmain(void)
     StartServiceCtrlDispatcherW(table);
     return 0;
 }
+
