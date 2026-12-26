@@ -45,7 +45,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 ### 已知限制与暂缓
 
 - 亮度物理调光、I2C5、电源键、RTC、传感器：暂缓。
-- Extend 双屏：单 source，不支持。
+- Extend 双屏：因本人更倾向插入底座后内屏休眠使用外屏，因此单 source，不支持双屏。
 
 ## 驱动归属：自研、深度改造与上游沿用
 
