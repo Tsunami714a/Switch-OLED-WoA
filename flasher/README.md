@@ -1,6 +1,6 @@
 # Switch OLED · Windows 11 ARM64 一键刷机工具
 
-本目录是 Flasher 源码与说明；完整可执行产物和 payload 在本地 `F:\switch-woa\build\flasher\`。首个公开版本 **v0.1.0** 可从 [GitHub Releases](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/tag/v0.1.0) 下载。当前版本与总体状态以仓库根目录 [`STATUS.md`](../STATUS.md) 为准。
+本目录是 Flasher 源码与说明；完整可执行产物和 payload 在本地 `F:\switch-woa\build\flasher\`。首个公开版本 **v0.1.0** 可从 [GitHub Releases](https://github.com/Tsunami714a/Switch-OLED-WoA/releases/tag/v0.1.0) 下载。当前版本与总体状态以仓库根目录 [`STATUS.md`](../STATUS.md) 为准。
 
 ```text
 SwitchWOAFlasher.exe           WinForms GUI，需要管理员权限

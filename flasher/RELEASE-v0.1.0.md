@@ -47,4 +47,4 @@
 
 ## 许可与来源
 
-这不是从零原创整套驱动的项目。GPU KMD/UMD 基础来自 ruje0504-2/mesa-switch-woa；L4T/Switchroot/CTCaer/hekate、骁龙 845 WoA 社区，以及 winx、windows-switch、Windows-for-Switch-Drivers 等提供上游代码与参考。逐项归属、修改和许可证见包内 `docs/DRIVER_SOURCES.md`、`docs/NOTICE.md` 与 `docs/LICENSES/`；完整源码/补丁在 https://github.com/Tsunmi714a/Switch-OLED-WoA 。驱动源码按原许可证分发，NVIDIA/微软 ISO 等专有内容不包含。
+这不是从零原创整套驱动的项目。GPU KMD/UMD 基础来自 ruje0504-2/mesa-switch-woa；L4T/Switchroot/CTCaer/hekate、骁龙 845 WoA 社区，以及 winx、windows-switch、Windows-for-Switch-Drivers 等提供上游代码与参考。逐项归属、修改和许可证见包内 `docs/DRIVER_SOURCES.md`、`docs/NOTICE.md` 与 `docs/LICENSES/`；完整源码/补丁在 https://github.com/Tsunami714a/Switch-OLED-WoA 。驱动源码按原许可证分发，NVIDIA/微软 ISO 等专有内容不包含。

@@ -4,10 +4,10 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 
 ## 下载：一键刷机 v0.1.0（实机验证版）
 
-**[前往 GitHub Releases 下载](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/tag/v0.1.0)**
+**[前往 GitHub Releases 下载](https://github.com/Tsunami714a/Switch-OLED-WoA/releases/tag/v0.1.0)**
 
-- [SwitchWOAFlasher-v0.1.0.zip 直链](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/download/v0.1.0/SwitchWOAFlasher-v0.1.0.zip)（123,306,621 B，SHA-256 `fa619b3ff88d6f74c2deb3fc92657639a78796c761aa9918c98c019d0e49392d`）
-- [SHA256SUMS.txt](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/download/v0.1.0/SHA256SUMS.txt)
+- [SwitchWOAFlasher-v0.1.0.zip 直链](https://github.com/Tsunami714a/Switch-OLED-WoA/releases/download/v0.1.0/SwitchWOAFlasher-v0.1.0.zip)（123,306,621 B，SHA-256 `fa619b3ff88d6f74c2deb3fc92657639a78796c761aa9918c98c019d0e49392d`）
+- [SHA256SUMS.txt](https://github.com/Tsunami714a/Switch-OLED-WoA/releases/download/v0.1.0/SHA256SUMS.txt)
 - [发布说明](flasher/RELEASE-v0.1.0.md)
 
 > 发布包包含 Flasher、完整驱动/脚本/依赖与许可证，**不包含 Microsoft Windows ISO**；请自备 Windows 11 ARM64 镜像，在 GUI 中点击“选择镜像…”。
@@ -25,7 +25,7 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 - UEFI：带 **SD3 共享 1.8 V 轨修复**的 clean 固件，bl33 `36851290888B007BB35E04F390DAB40C0A4441D12A5A0F8C9E1FDD831E231BCF`（923,568 B）。
 - 掌机：GPU/60 FPS 桌面、触摸、电池与充电、风扇、音频、蓝牙、WiFi、Joy-Con 滑轨、SwitchCenter 中文面板均可用。
 - 底座：HDMI 1920×1080@60、USB hub/键鼠/U 盘、直插 OTG、1080p 冷启动、视频实时热插拔/自动切屏均已解决。
-- 一键刷机工具：最终 payload 已由用户确认**完成一次全新刷机**；此前同一组合已实机验收驱动、GPU、WiFi 与 XUSB。首个公开发布为 [`v0.1.0`](https://github.com/Tsunmi714a/Switch-OLED-WoA/releases/tag/v0.1.0)。
+- 一键刷机工具：最终 payload 已由用户确认**完成一次全新刷机**；此前同一组合已实机验收驱动、GPU、WiFi 与 XUSB。首个公开发布为 [`v0.1.0`](https://github.com/Tsunami714a/Switch-OLED-WoA/releases/tag/v0.1.0)。
 
 ### 2026-12-26 两个关键修复
 
@@ -40,12 +40,12 @@ Nintendo Switch OLED（Tegra X1+ / T210B01，Aula）运行 **Windows 11 ARM64** 
 - 实际主要有推进的 **16 个开发日**，累计约 **138 小时项目活跃时间**（按 10/60 分钟空档口径为 127–142 小时）。
 - 第一冲刺 **11/25–12/07**：约 **75 小时 / 9 个主要开发日**，包含最耗时的 GPU bring-up；第二冲刺 **12/17–12/26**：约 **63 小时 / 7 个主要开发日**，集中完成显示、UEFI、ARM64EC、一键刷机与实机修复。
 
-这里的“活跃”指会话中仍有项目事件的时间，包含模型推理、编译、工具执行与实机等待，**不是纯手工敲键盘或有效编码小时数**；因本人非科班的原因，纯人工投入只会更少并且没有可能完成此项目。也就是说，这不是长期全职堆出来的项目，而是在约两周多、16 个主要开发日里高强度攻关完成的真实交付；其公开提交、Release、实机结果与上游署名均可复核。
+这里的“活跃”指会话中仍有项目事件的时间，包含模型推理、编译、工具执行与实机等待，**不是纯手工敲键盘或有效编码小时数**；纯人工投入只会更少。作为非科班开发者，我大量借助了 AI 辅助与上游开源成果；没有这些帮助，我不可能在这么短时间内完成这个项目。也就是说，这不是长期全职堆出来的项目，而是在约两周多、16 个主要开发日里高强度攻关完成的真实交付；其公开提交、Release、实机结果与上游署名均可复核。
 
 ### 已知限制与暂缓
 
 - 亮度物理调光、I2C5、电源键、RTC、传感器：暂缓。
-- Extend 双屏：因本人更倾向插入底座后内屏休眠使用外屏，因此单 source，不支持双屏。
+- Extend 双屏：single source，不支持；本人也更倾向插入底座后内屏休眠、只用外屏。
 
 ## 驱动归属：自研、深度改造与上游沿用
 
